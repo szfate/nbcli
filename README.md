@@ -1,0 +1,132 @@
+# nbcli
+
+A small command-line tool that prints labels. Made to be scripted: results are
+JSON, errors are plain text with a non-zero exit code.
+
+It works with one label printer, the B2 Pro, over USB or Bluetooth. See
+[Supported printer](#supported-printer).
+
+## Setup
+
+```
+go install github.com/szfate/nbcli@latest
+nbcli scan
+nbcli config --printer "B2 Pro-XXXXXXXXXX"
+```
+
+With a USB cable, use `--printer usb` instead of the name.
+
+Over Bluetooth, `nbcli` only connects to the printer you name, never to
+whichever is nearest.
+Close the printer's own app first: the printer accepts one connection at a time.
+
+## Use
+
+```
+nbcli status
+nbcli preview --text "Shelf 4" --qr https://example.com/4 -o preview.png
+nbcli print --text "Shelf 4" --qr https://example.com/4 --copies 2
+nbcli print label.png
+nbcli print a.png b.png c.png
+echo "Shelf 4" | nbcli print -
+nbcli print - --lines < names.txt
+```
+
+Several inputs, or `--lines` for one label per line of text, print in order as
+one job of up to 100 labels. `--copies` applies to each label.
+
+Run `nbcli help` for an overview, and `nbcli help print` for every option of a
+command, with examples.
+
+The label size is read from the chip in the loaded roll. `--size 50x30` overrides
+it, with a warning in the result if the two differ. For rolls without a chip,
+save a size with `nbcli config --size 50x30`.
+
+With several printers, `nbcli labels` shows which labels each one has loaded, so
+you can pass the right one to `--printer`. It connects to printers that are paired
+with Windows, on USB, saved as the default or named in the command, but not to
+others that happen to be in range.
+
+Images are scaled to fit the label. For the sharpest result, draw them at the
+exact size in dots, which `nbcli labels` shows as `width_dots` and `height_dots`
+for the loaded roll. At 300 dpi, a 30x20 mm label is 354x236. The print head is 576
+dots wide, so a 50x30 mm label is 576x354.
+
+If a print fails after it has started, the error says how many labels were
+confirmed. Check the printer before retrying, or you may print duplicates.
+
+### Dropped connections
+
+Use `--debug` to see the traffic. If Bluetooth keeps dropping, disconnect other
+devices, such as headphones, from the same adapter, or use USB.
+
+## Use with Claude
+
+[skills/nbcli](skills/nbcli/SKILL.md) teaches Claude Code to check the
+printer, preview labels and print them. With `nbcli` on your PATH, copy that
+folder to `~/.claude/skills/`. Only its short description is loaded until a label
+is needed.
+
+## Build
+
+```
+go test ./...
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o dist/nbcli.exe .
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o dist/nbcli .
+```
+
+macOS builds need a Mac with the Xcode Command Line Tools, because Bluetooth
+access there goes through cgo. On first use, macOS asks to allow Bluetooth for
+your terminal.
+
+## Status
+
+Printing works on Windows with a real B2 Pro over Bluetooth Classic, including
+copies, jobs with several labels and reading the label size. Everything else has
+only been tried against a simulated printer. To test a computer with a
+30x20 mm roll, print a ruler that also shows any offset in millimetres:
+
+```
+nbcli print testdata/ruler-30x20.png --size 30x20 --debug
+```
+
+| System  | Builds     | Bluetooth Classic | Bluetooth Low Energy | USB        |
+|---------|------------|-------------------|----------------------|------------|
+| Windows | yes        | prints            | connects, can drop   | not tested |
+| Linux   | yes        | not supported     | not tested           | not tested |
+| macOS   | not tested | not supported     | not tested           | not tested |
+
+On Windows, pair the printer in the Bluetooth settings first. `nbcli` then uses
+Bluetooth Classic, and falls back to Low Energy only if the printer is not paired.
+On the one PC tried, Low Energy often failed or dropped, also with an unrelated
+Bluetooth library (bleak).
+
+## Supported printer
+
+Only the NIIMBOT B2 Pro. `nbcli` reads the model number as soon as it connects and
+refuses every other printer, including the similar B2 and B1 Pro, before sending it
+anything to print.
+
+This is an unofficial project, not affiliated with or endorsed by NIIMBOT, which is
+a trademark of its owner. Use it at your own risk.
+
+## Credits
+
+`nbcli` would not exist without the people who worked out the printer's protocol:
+
+- [niimbluelib](https://github.com/MultiMote/niimbluelib) by MultiMote (MIT)
+- [niimbot-web-bluetooth](https://github.com/iscarelli/niimbot-web-bluetooth) by
+  iscarelli (MIT)
+- [NIIMBOT Community Wiki](https://printers.niim.blue/) (CC BY-SA 4.0)
+
+It is built with [tinygo bluetooth](https://github.com/tinygo-org/bluetooth),
+[go.bug.st/serial](https://github.com/bugst/go-serial),
+[go-qrcode](https://github.com/skip2/go-qrcode), the
+[Go image libraries](https://pkg.go.dev/golang.org/x/image) and the Go Bold font by
+Bigelow & Holmes. Their licences, and those of the libraries they use, are in
+[THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt). Include that file if you share
+a built program.
+
+## License
+
+[MIT](LICENSE)

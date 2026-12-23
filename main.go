@@ -1,0 +1,667 @@
+// Command nbcli prints labels on a B2 Pro label printer over USB or Bluetooth.
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	"image/png"
+	"io"
+	"math"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/szfate/nbcli/internal/b2pro"
+	"github.com/szfate/nbcli/internal/ble"
+	"github.com/szfate/nbcli/internal/classic"
+	"github.com/szfate/nbcli/internal/config"
+	"github.com/szfate/nbcli/internal/label"
+	"github.com/szfate/nbcli/internal/usb"
+)
+
+// find locates the named printer and returns a function that connects to it.
+// Tests replace it.
+var find = func(ctx context.Context, name string) (func() (b2pro.Transport, error), error) {
+	if strings.EqualFold(name, "usb") {
+		port, err := usb.Find()
+		if err != nil {
+			return nil, err
+		}
+		return func() (b2pro.Transport, error) {
+			c, err := usb.Connect(port)
+			if err != nil {
+				return nil, err
+			}
+			return c, nil
+		}, nil
+	}
+	// A printer paired with Windows is reached over Bluetooth Classic, which is
+	// steadier there than Low Energy.
+	paired, ok, err := classic.Find(name)
+	if err != nil {
+		return nil, err
+	}
+	if ok {
+		return func() (b2pro.Transport, error) { return classic.Connect(paired) }, nil
+	}
+	d, err := ble.Find(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	return func() (b2pro.Transport, error) {
+		c, err := ble.Connect(d)
+		if err != nil {
+			return nil, err
+		}
+		return c, nil
+	}, nil
+}
+
+// Bluetooth links can drop, mostly soon after connecting, so commands that have
+// not begun printing are retried.
+const maxAttempts = 3
+
+// myPrinters lists printers that belong to this computer: those on USB and those
+// paired with it. Others in range may be someone else's. Tests replace it.
+var myPrinters = func() ([]string, error) {
+	var names []string
+	ports, usbErr := usb.List()
+	if len(ports) > 0 {
+		names = append(names, "usb")
+	}
+	paired, pairedErr := classic.Paired()
+	for _, d := range paired {
+		names = append(names, d.Name)
+	}
+	return names, errors.Join(usbErr, pairedErr)
+}
+
+var retryPause = time.Second
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	err := run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+}
+
+type options struct {
+	printer, size, text, qr, font, out string
+	density, copies, rotate            int
+	attempts                           int // to reach the printer; 0 means maxAttempts
+	dither, debug, lines               bool
+}
+
+func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	if len(args) == 0 {
+		return errors.New("no command given: see nbcli help")
+	}
+	cmd, args := args[0], args[1:]
+
+	if cmd == "help" || cmd == "-h" || cmd == "--help" {
+		return writeHelp(stdout, args)
+	}
+	var o options
+	fs, maxInputs := newFlags(cmd, &o)
+	if fs == nil {
+		return fmt.Errorf("unknown command %q: see nbcli help", cmd)
+	}
+	inputs, err := parse(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return writeHelp(stdout, []string{cmd})
+	}
+	if err != nil {
+		return fmt.Errorf("%w: see nbcli help %s", err, cmd)
+	}
+	if len(inputs) > maxInputs {
+		return fmt.Errorf("unexpected argument %q: see nbcli help %s", inputs[maxInputs], cmd)
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+
+	switch cmd {
+	case "scan":
+		return runScan(ctx, stdout)
+	case "labels":
+		return runLabels(ctx, inputs, cfg.Printer, o, stdout, stderr)
+	case "config":
+		return runConfig(cfg, o, set, stdout)
+	}
+
+	if !set["printer"] {
+		o.printer = cfg.Printer
+	}
+	if !set["density"] {
+		o.density = cfg.Density
+		if o.density == 0 {
+			o.density = 3
+		}
+	}
+
+	if cmd == "status" {
+		var s b2pro.Status
+		err := withPrinter(ctx, o, stderr, func(p *b2pro.Printer) (err error) {
+			s, err = p.Status(ctx)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		return writeJSON(stdout, s)
+	}
+
+	contents, err := readContents(o, inputs, stdin)
+	if err != nil {
+		return err
+	}
+	if cmd == "preview" {
+		return runPreview(ctx, contents, o, cfg.Size, stdout, stderr)
+	}
+	return runPrint(ctx, contents, o, cfg.Size, stdout, stderr)
+}
+
+// newFlags defines a command's options and how many inputs it takes. It returns
+// nil for an unknown command. The options are described in help.go.
+func newFlags(cmd string, o *options) (fs *flag.FlagSet, maxInputs int) {
+	fs = flag.NewFlagSet(cmd, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	labelFlags := func() {
+		fs.StringVar(&o.size, "size", "", "")
+		fs.StringVar(&o.text, "text", "", "")
+		fs.BoolVar(&o.lines, "lines", false, "")
+		fs.StringVar(&o.qr, "qr", "", "")
+		fs.StringVar(&o.font, "font", "", "")
+		fs.IntVar(&o.rotate, "rotate", 0, "")
+		fs.BoolVar(&o.dither, "dither", false, "")
+	}
+	printerFlags := func() {
+		fs.StringVar(&o.printer, "printer", "", "")
+		fs.BoolVar(&o.debug, "debug", false, "")
+	}
+	switch cmd {
+	case "scan":
+	case "status":
+		printerFlags()
+	case "labels":
+		fs.BoolVar(&o.debug, "debug", false, "")
+		maxInputs = math.MaxInt
+	case "config":
+		fs.StringVar(&o.printer, "printer", "", "")
+		fs.StringVar(&o.size, "size", "", "")
+		fs.IntVar(&o.density, "density", 0, "")
+	case "preview":
+		labelFlags()
+		printerFlags()
+		fs.StringVar(&o.out, "o", "", "")
+		maxInputs = math.MaxInt
+	case "print":
+		labelFlags()
+		printerFlags()
+		fs.IntVar(&o.density, "density", 0, "")
+		fs.IntVar(&o.copies, "copies", 1, "")
+		maxInputs = math.MaxInt
+	default:
+		return nil, 0
+	}
+	return fs, maxInputs
+}
+
+// runScan lists printers on every connection. Some may be unavailable, for
+// example on a computer without Bluetooth.
+func runScan(ctx context.Context, stdout io.Writer) error {
+	ports, usbErr := usb.List()
+	paired, pairedErr := classic.Paired()
+	devices, bleErr := ble.Scan(ctx, "")
+	bluetoothErr := errors.Join(pairedErr, bleErr)
+	if usbErr != nil && pairedErr != nil && bleErr != nil {
+		return errors.Join(usbErr, bluetoothErr)
+	}
+	out := struct {
+		USB            []usb.Port       `json:"usb"`
+		Paired         []classic.Device `json:"paired"`
+		Bluetooth      []ble.Device     `json:"bluetooth"`
+		USBError       string           `json:"usb_error,omitempty"`
+		BluetoothError string           `json:"bluetooth_error,omitempty"`
+	}{USB: ports, Paired: paired, Bluetooth: devices}
+	if usbErr != nil {
+		out.USBError = usbErr.Error()
+	}
+	if bluetoothErr != nil {
+		out.BluetoothError = bluetoothErr.Error()
+	}
+	return writeJSON(stdout, out)
+}
+
+type loadedLabels struct {
+	Printer string `json:"printer"`
+	Size    string `json:"size,omitempty"`
+	DPI     int    `json:"dpi,omitempty"`
+	Width   int    `json:"width_dots,omitempty"`
+	Height  int    `json:"height_dots,omitempty"`
+	Left    *int   `json:"labels_left,omitempty"`
+	Problem string `json:"problem,omitempty"`
+}
+
+// runLabels reads what is loaded in each of the user's printers. A printer that
+// cannot be read is listed with the reason.
+func runLabels(ctx context.Context, named []string, saved string, o options, stdout, stderr io.Writer) error {
+	mine, err := myPrinters()
+	if err != nil {
+		fmt.Fprintln(stderr, "warning:", err)
+	}
+	names := append(mine, named...)
+	if saved != "" {
+		names = append(names, saved)
+	}
+	if len(names) == 0 {
+		return errors.New("no printers to check: run nbcli scan, then name yours, for example nbcli labels NAME")
+	}
+	o.attempts = 2 // A printer that is off should not hold up the others for long.
+	out := []loadedLabels{}
+	tried, seen := map[string]bool{}, map[string]bool{}
+	for _, name := range names {
+		if key := strings.ToLower(name); tried[key] {
+			continue
+		} else {
+			tried[key] = true
+		}
+		o.printer = name
+		var s b2pro.Status
+		err := withPrinter(ctx, o, stderr, func(p *b2pro.Printer) (err error) {
+			s, err = p.Status(ctx)
+			return err
+		})
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil {
+			out = append(out, loadedLabels{Printer: name, Problem: err.Error()})
+			continue
+		}
+		if s.Serial != "" && seen[s.Serial] {
+			continue // The same printer, reached another way.
+		}
+		seen[s.Serial] = true
+		out = append(out, describe(name, s))
+	}
+	return writeJSON(stdout, out)
+}
+
+func describe(name string, s b2pro.Status) loadedLabels {
+	l := loadedLabels{Printer: name, DPI: s.DPI}
+	if s.Label != nil {
+		size := label.Size{W: s.Label.Width, H: s.Label.Height}
+		l.Size = size.String()
+		l.Width, l.Height = size.Dots()
+	} else {
+		l.Problem = "the label size could not be read from the roll"
+	}
+	if s.Roll != nil && s.Roll.Capacity > 0 {
+		left := max(0, s.Roll.Capacity-s.Roll.Used)
+		l.Left = &left
+	}
+	if err := s.Ready(); err != nil {
+		l.Problem = err.Error()
+	}
+	return l
+}
+
+// parse allows flags after positional arguments, which package flag does not.
+func parse(fs *flag.FlagSet, args []string) ([]string, error) {
+	var positional []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			return nil, err
+		}
+		if fs.NArg() == 0 {
+			return positional, nil
+		}
+		positional = append(positional, fs.Arg(0))
+		args = fs.Args()[1:]
+	}
+}
+
+func runConfig(cfg config.Config, o options, set map[string]bool, stdout io.Writer) error {
+	if set["printer"] {
+		cfg.Printer = o.printer
+	}
+	if set["size"] {
+		if _, err := label.ParseSize(o.size); err != nil {
+			return err
+		}
+		cfg.Size = o.size
+	}
+	if set["density"] {
+		if o.density < b2pro.MinDensity || o.density > b2pro.MaxDensity {
+			return fmt.Errorf("density must be between %d and %d", b2pro.MinDensity, b2pro.MaxDensity)
+		}
+		cfg.Density = o.density
+	}
+	if len(set) > 0 {
+		if err := cfg.Save(); err != nil {
+			return fmt.Errorf("save config: %w", err)
+		}
+	}
+	path, err := config.Path()
+	if err != nil {
+		return err
+	}
+	return writeJSON(stdout, struct {
+		Path string `json:"path"`
+		config.Config
+	}{path, cfg})
+}
+
+// readContents returns what to draw on each label, in order.
+func readContents(o options, inputs []string, stdin io.Reader) ([]label.Content, error) {
+	base := label.Content{Text: o.text, QR: o.qr, Rotate: o.rotate, Dither: o.dither}
+	if o.font != "" {
+		var err error
+		if base.Font, err = os.ReadFile(o.font); err != nil {
+			return nil, err
+		}
+	}
+	contents := []label.Content{base}
+	if len(inputs) > 0 {
+		contents = nil
+		usedStdin := false
+		for _, name := range inputs {
+			if name == "-" && usedStdin {
+				return nil, errors.New("stdin (-) can only be used once")
+			}
+			usedStdin = usedStdin || name == "-"
+			c := base
+			if err := readInput(name, stdin, &c); err != nil {
+				return nil, err
+			}
+			contents = append(contents, c)
+		}
+	}
+	var out []label.Content
+	for _, c := range contents {
+		if c.Image == nil && (o.rotate != 0 || o.dither) {
+			return nil, errors.New("--rotate and --dither only apply to images")
+		}
+		if !o.lines {
+			out = append(out, c)
+			continue
+		}
+		if c.Image != nil {
+			return nil, errors.New("--lines only applies to text")
+		}
+		for line := range strings.Lines(c.Text) {
+			if c.Text = strings.TrimSpace(line); c.Text != "" {
+				out = append(out, c)
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil, errors.New("--lines needs text, from --text or stdin")
+	}
+	return out, nil
+}
+
+func render(size label.Size, contents []label.Content) ([]*b2pro.Bitmap, error) {
+	var pages []*b2pro.Bitmap
+	for i, c := range contents {
+		b, err := label.Render(size, c)
+		if err != nil {
+			if len(contents) > 1 {
+				return nil, fmt.Errorf("label %d: %w", i+1, err)
+			}
+			return nil, err
+		}
+		pages = append(pages, b)
+	}
+	return pages, nil
+}
+
+// chooseSize picks the label size: the one asked for, else the loaded roll's,
+// else the saved one. The warning, if any, says why that may be wrong.
+func chooseSize(asked, saved string, loaded *b2pro.Label) (size label.Size, warning string, err error) {
+	var roll label.Size
+	known := false
+	if loaded != nil {
+		roll = label.Size{W: loaded.Width, H: loaded.Height}
+		known = roll.Validate() == nil
+	}
+	switch {
+	case asked != "":
+		if size, err = label.ParseSize(asked); err != nil {
+			return size, "", err
+		}
+		if known && !size.Matches(roll) {
+			warning = fmt.Sprintf("the size given is %s mm, but the loaded labels are %s mm", size, roll)
+		}
+		return size, warning, nil
+	case known:
+		return roll, "", nil
+	case saved != "":
+		size, err = label.ParseSize(saved)
+		return size, "the label size could not be read from the roll, so the saved size was used", err
+	}
+	return size, "", errors.New("the label size is unknown: add --size 50x30, or save it with nbcli config --size 50x30")
+}
+
+// readInput loads an image file, or an image or text from stdin.
+func readInput(name string, stdin io.Reader, c *label.Content) error {
+	var b []byte
+	var err error
+	if name == "-" {
+		b, err = io.ReadAll(stdin)
+	} else {
+		b, err = os.ReadFile(name)
+	}
+	if err != nil {
+		return err
+	}
+	if name == "-" && !strings.HasPrefix(http.DetectContentType(b), "image/") {
+		if !utf8.Valid(b) {
+			return errors.New("stdin is neither an image nor UTF-8 text")
+		}
+		if c.Text != "" {
+			return errors.New("use either --text or text on stdin, not both")
+		}
+		c.Text = strings.TrimPrefix(string(b), "\ufeff") // PowerShell may add a BOM.
+		return nil
+	}
+	img, _, err := image.Decode(bytes.NewReader(b))
+	if err != nil {
+		return fmt.Errorf("read image %s: %w", name, err)
+	}
+	c.Image = img
+	return nil
+}
+
+type previewFile struct {
+	File   string `json:"file"`
+	Width  int    `json:"width_dots"`
+	Height int    `json:"height_dots"`
+	Blank  bool   `json:"blank"`
+}
+
+// runPreview only contacts the printer to read the label size, and does without
+// it if there is a saved size.
+func runPreview(ctx context.Context, contents []label.Content, o options, saved string, stdout, stderr io.Writer) error {
+	if o.out == "" {
+		return errors.New("no output file: add -o preview.png")
+	}
+	if err := b2pro.CheckSettings(len(contents), 1, b2pro.MinDensity); err != nil {
+		return err
+	}
+	var loaded *b2pro.Label
+	if o.size == "" && o.printer != "" {
+		err := withPrinter(ctx, o, stderr, func(p *b2pro.Printer) (err error) {
+			loaded, err = p.Label(ctx)
+			return err
+		})
+		if err != nil && (saved == "" || ctx.Err() != nil) {
+			return fmt.Errorf("read the label size (or add --size): %w", err)
+		}
+	}
+	size, warning, err := chooseSize(o.size, saved, loaded)
+	if err != nil {
+		return err
+	}
+	pages, err := render(size, contents)
+	if err != nil {
+		return err
+	}
+	files := []previewFile{}
+	for i, b := range pages {
+		name := o.out
+		if len(pages) > 1 {
+			ext := filepath.Ext(name)
+			name = fmt.Sprintf("%s-%d%s", strings.TrimSuffix(name, ext), i+1, ext)
+		}
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, b.Image()); err != nil {
+			return err
+		}
+		if err := os.WriteFile(name, buf.Bytes(), 0o644); err != nil {
+			return err
+		}
+		files = append(files, previewFile{name, b.W, b.H, b.Empty()})
+	}
+	return writeJSON(stdout, struct {
+		Size    string        `json:"size"`
+		Warning string        `json:"warning,omitempty"`
+		Labels  []previewFile `json:"labels"`
+	}{size.String(), warning, files})
+}
+
+func runPrint(ctx context.Context, contents []label.Content, o options, saved string, stdout, stderr io.Writer) error {
+	if err := b2pro.CheckSettings(len(contents), o.copies, o.density); err != nil {
+		return err
+	}
+	out := struct {
+		b2pro.Result
+		Size    string `json:"size"`
+		Warning string `json:"warning,omitempty"`
+	}{}
+	prepare := func(loaded *b2pro.Label) (b2pro.Job, error) {
+		size, warning, err := chooseSize(o.size, saved, loaded)
+		if err != nil {
+			return b2pro.Job{}, err
+		}
+		out.Size, out.Warning = size.String(), warning
+		pages, err := render(size, contents)
+		if err != nil {
+			return b2pro.Job{}, err
+		}
+		job := b2pro.Job{Pages: pages, Copies: o.copies, Density: o.density}
+		return job, job.Validate()
+	}
+	if o.size != "" { // Report mistakes without needing the printer.
+		if _, err := prepare(nil); err != nil {
+			return err
+		}
+	}
+	err := withPrinter(ctx, o, stderr, func(p *b2pro.Printer) error {
+		if err := p.Check(ctx); err != nil {
+			return fmt.Errorf("cannot print: %w", err)
+		}
+		loaded, err := p.Label(ctx)
+		if err != nil {
+			return fmt.Errorf("read the label size: %w", err)
+		}
+		job, err := prepare(loaded)
+		if err != nil {
+			return inputError{err}
+		}
+		out.Result, err = p.Print(ctx, job)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	return writeJSON(stdout, out)
+}
+
+// inputError is a mistake in what was asked for, which retrying cannot fix.
+type inputError struct{ error }
+
+func (e inputError) Unwrap() error { return e.error }
+
+// withPrinter connects to the chosen printer and runs use. It starts over if the
+// link fails, unless a print job had begun: repeating that could print
+// duplicates.
+func withPrinter(ctx context.Context, o options, stderr io.Writer, use func(*b2pro.Printer) error) error {
+	if o.printer == "" {
+		return errors.New("no printer chosen: run nbcli scan, then save yours with nbcli config --printer NAME")
+	}
+	log := func(string) {}
+	if o.debug {
+		start := time.Now()
+		log = func(s string) { fmt.Fprintf(stderr, "%6dms %s\n", time.Since(start).Milliseconds(), s) }
+	}
+	attempts := o.attempts
+	if attempts == 0 {
+		attempts = maxAttempts
+	}
+	dial, err := find(ctx, o.printer)
+	if err != nil {
+		return err
+	}
+	log("found " + o.printer)
+	for attempt := 1; ; attempt++ {
+		err := try(ctx, dial, log, use)
+		if err == nil {
+			return nil
+		}
+		log(fmt.Sprintf("attempt %d failed: %v", attempt, err))
+		if attempt == attempts || !retryable(err) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(retryPause):
+		}
+	}
+}
+
+func try(ctx context.Context, dial func() (b2pro.Transport, error), log func(string), use func(*b2pro.Printer) error) error {
+	t, err := dial()
+	if err != nil {
+		return err
+	}
+	defer t.Close()
+	p, err := b2pro.Open(ctx, t, log)
+	if err != nil {
+		return err
+	}
+	return use(p)
+}
+
+func retryable(err error) bool {
+	var started *b2pro.StartedError
+	var fault *b2pro.PrinterError
+	var input inputError
+	return !errors.As(err, &input) && !errors.As(err, &started) && !errors.As(err, &fault) && !errors.Is(err, b2pro.ErrUnsupportedModel)
+}
+
+func writeJSON(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
+}
