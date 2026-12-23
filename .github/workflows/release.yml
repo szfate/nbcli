@@ -1,0 +1,74 @@
+# Pushing a tag such as v0.1.0 builds every download and creates a draft release
+# with the tag's message as its notes. Someone then publishes it on GitHub.
+# Run by hand, it only tests and builds.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - runner: windows-latest
+            targets: ""
+          - runner: ubuntu-latest
+            targets: windows/amd64 linux/amd64 linux/arm64
+          - runner: macos-latest
+            targets: darwin/arm64 darwin/amd64
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test ./...
+      - name: Package
+        if: matrix.targets != ''
+        env:
+          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'test' }}
+          TARGETS: ${{ matrix.targets }}
+        run: |
+          for target in $TARGETS; do
+            bash .github/package.sh "$VERSION" "${target%/*}" "${target#*/}"
+          done
+      - uses: actions/upload-artifact@v7
+        if: matrix.targets != ''
+        with:
+          name: ${{ matrix.runner }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          # The checkout does not keep the tag's message.
+          git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
+          git for-each-ref --format='%(contents)' "refs/tags/$TAG" > notes.md
+          cd dist
+          sha256sum nbcli-* > checksums.txt
+          gh release create "$TAG" --draft --verify-tag --title "nbcli $TAG" --notes-file ../notes.md nbcli-* checksums.txt
