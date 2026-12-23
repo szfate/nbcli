@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/image/bmp"
 
 	"github.com/szfate/nbcli/internal/b2pro"
 	"github.com/szfate/nbcli/internal/simprinter"
@@ -107,6 +110,68 @@ func TestStdin(t *testing.T) {
 	}
 	if len(sim.Labels) != 2 || len(sim.Problems) > 0 {
 		t.Fatalf("%d labels, problems %v", len(sim.Labels), sim.Problems)
+	}
+}
+
+func TestImageFormats(t *testing.T) {
+	// The left half is black in each 20x10 image.
+	img := image.NewGray(image.Rect(0, 0, 20, 10))
+	for i := range img.Pix {
+		if i%20 >= 10 {
+			img.Pix[i] = 0xff
+		}
+	}
+	var bmpData bytes.Buffer
+	if err := bmp.Encode(&bmpData, img); err != nil {
+		t.Fatal(err)
+	}
+	decode := func(s string) []byte {
+		b, err := base64.StdEncoding.DecodeString(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	for name, data := range map[string][]byte{
+		"bmp":           bmpData.Bytes(),
+		"webp-lossless": decode("UklGRigAAABXRUJQVlA4TBsAAAAvE0ACAA8w//M///MfeBAIEA78vxpwENH/IBcA"),
+		"webp-lossy":    decode("UklGRj4AAABXRUJQVlA4IDIAAAAQAwCdASoUAAoAPm0skkWkIqGYBABABsS0gAAuHBkDBwAA/v6HpP//1S9f/AAK4mAAAA=="),
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			in, out := filepath.Join(dir, "in"), filepath.Join(dir, "out.png")
+			if err := os.WriteFile(in, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for _, input := range []string{in, "-"} {
+				if _, err := cli(string(data), "preview", input, "--size", "40x20", "-o", out); err != nil {
+					t.Fatalf("input %s: %v", input, err)
+				}
+				b, err := os.ReadFile(out)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err := png.Decode(bytes.NewReader(b))
+				if err != nil {
+					t.Fatal(err)
+				}
+				w, h := got.Bounds().Dx(), got.Bounds().Dy()
+				left, _, _, _ := got.At(w/4, h/2).RGBA()
+				right, _, _, _ := got.At(w*3/4, h/2).RGBA()
+				if left != 0 || right != 0xffff {
+					t.Errorf("input %s: left %#x, right %#x, want black and white", input, left, right)
+				}
+			}
+		})
+	}
+}
+
+func TestTextThatStartsLikeAnImage(t *testing.T) {
+	for _, text := range []string{"BMW parts", "GIF89a", "BMÜ 4"} {
+		out := filepath.Join(t.TempDir(), "out.png")
+		if _, err := cli(text, "preview", "-", "--size", "50x30", "-o", out); err != nil {
+			t.Errorf("%q: %v", text, err)
+		}
 	}
 }
 

@@ -23,6 +23,10 @@ saved one is used. If the user asks for a label size or names a printer:
 Sizes are width x height, with width across the print head, so 40x30 and 30x40 are
 different labels.
 
+`nbcli help labels` lists the sizes the user has in stock, with their dots. If one
+of them suits the job better than what is loaded, suggest it and let the user
+change the roll. Only what `nbcli labels` shows is loaded.
+
 ## Steps
 
 1. `nbcli status` shows whether the lid is closed, paper is loaded, the label
@@ -53,8 +57,20 @@ nbcli print --text "..." --copies 2
   `width_dots` x `height_dots` from `nbcli labels`, so that it is not scaled. The
   same output has the `dpi`, to turn mm into dots: mm / 25.4 * dpi. Add `--dither`
   only for photos.
+- The design of an image is up to you. What the printer can do:
+  - No margin is added, so an image can print to the label's edges. A label may
+    sit slightly off, so do not put text or codes right at the edge.
+  - Labels wider than the print head (48.8 mm) stay white at the sides, about
+    1.2 mm in total on a 50 mm label. `width_dots` already leaves that out.
+  - Dots are black or white. Without `--dither`, anything darker than mid-grey
+    turns black and the rest white, so draw text without smoothed edges.
+  - Text in a font size under 20 dots (1.7 mm) is hard to read.
+  - A QR code needs at least 3 whole dots per square, and a white border 4
+    squares wide.
 - Leave out `--size`: it is read from the loaded roll. Give it only if nbcli
-  says the size is unknown, and ask the user for it.
+  says the size is unknown, and ask the user for it, or for a roll with several
+  small labels side by side or in rows. Those show up as one small label, such as
+  6x12, and need the size of the whole group: see `nbcli help labels`.
 
 Prefer one job with several labels to several jobs. A job is at most 100 labels.
 

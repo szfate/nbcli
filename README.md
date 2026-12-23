@@ -57,12 +57,17 @@ save a size with `nbcli config --size 50x30`.
 With several printers, `nbcli labels` shows which labels each one has loaded, so
 you can pass the right one to `--printer`. It connects to printers that are paired
 with Windows, on USB, saved as the default or named in the command, but not to
-others that happen to be in range.
+others that happen to be in range. `nbcli help labels` also lists the label sizes in
+stock.
 
-Images are scaled to fit the label. For the sharpest result, draw them at the
-exact size in dots, which `nbcli labels` shows as `width_dots` and `height_dots`
-for the loaded roll. At 300 dpi, a 30x20 mm label is 354x236. The print head is 576
-dots wide, so a 50x30 mm label is 576x354.
+Images can be PNG, JPEG, GIF, BMP or WebP, and are scaled to fit the label. For the
+sharpest result, draw them at the exact size in dots, which `nbcli labels` shows as
+`width_dots` and `height_dots` for the loaded roll. At 300 dpi, a 30x20 mm label is
+354x236. The print head is 576 dots wide, so a 50x30 mm label is 576x354.
+
+No margin is added to images, so they can print to the label's edges. Labels wider
+than the print head (48.8 mm) stay white at the sides, about 1.2 mm in total on a
+50 mm label.
 
 If a print fails after it has started, the error says how many labels were
 confirmed. Check the printer before retrying, or you may print duplicates.
@@ -94,9 +99,10 @@ your terminal.
 ## Status
 
 Printing works on Windows with a real B2 Pro over Bluetooth Classic, including
-copies, jobs with several labels and reading the label size. Everything else has
-only been tried against a simulated printer. To test a computer with a
-30x20 mm roll, print a ruler that also shows any offset in millimetres:
+copies, jobs with several labels and reading the label size. On macOS, single
+labels have been printed over Bluetooth Low Energy. Everything else has only been
+tried against a simulated printer. To test a computer with a 30x20 mm roll, print
+a ruler that also shows any offset in millimetres:
 
 ```
 nbcli print testdata/ruler-30x20.png --size 30x20 --debug
@@ -106,7 +112,7 @@ nbcli print testdata/ruler-30x20.png --size 30x20 --debug
 |---------|------------|-------------------|----------------------|------------|
 | Windows | yes        | prints            | connects, can drop   | not tested |
 | Linux   | yes        | not supported     | not tested           | not tested |
-| macOS   | yes        | not supported     | not tested           | not tested |
+| macOS   | yes        | not supported     | prints               | not tested |
 
 On Windows, pair the printer in the Bluetooth settings first. `nbcli` then uses
 Bluetooth Classic, and falls back to Low Energy only if the printer is not paired.

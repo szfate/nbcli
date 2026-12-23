@@ -36,7 +36,8 @@ const printerOptions = `  --printer NAME   the printer to use: a name or address
   --debug          log the traffic with the printer to stderr
 `
 
-const labelOptions = `INPUT is a PNG, JPEG or GIF file, or "-" to read an image or text from stdin.
+const labelOptions = `INPUT is a PNG, JPEG, GIF, BMP or WebP file, or "-" to read an image or text from
+stdin.
 Each input becomes one label. Instead of inputs, use --text, --qr or both.
 
 Content:
@@ -52,6 +53,16 @@ Images:
   per inch and is 576 dots (48.8 mm) wide.
   --rotate DEG     turn the image clockwise by 90, 180 or 270 degrees
   --dither         turn greys into dot patterns, for photos
+
+Good to know when drawing an image:
+  - No margin is added: an image of the exact size prints to the label's edges.
+  - Labels wider than the print head stay white at the sides, about 1.2 mm in
+    total on a 50 mm label. Draw those 576 dots wide: a wider image is
+    shrunk to fit.
+  - Dots are black or white. Without --dither, anything darker than mid-grey turns
+    black and the rest white.
+  - Text in a font size under 20 dots (1.7 mm) is hard to read.
+  - A QR code needs at least 3 dots per square, and a white border 4 squares wide.
 
 Label size:
   --size WxH       size in mm, with the width across the print head; default: read
@@ -96,6 +107,30 @@ Output, for each printer:
   height_dots   image height that prints without scaling
   labels_left   the printer's estimate for the loaded roll
   problem       why it cannot print or be read, if so
+
+Label sizes in stock, to choose from when another roll can be loaded. Each size in
+mm is followed by its dots:
+
+  20x8    236x94        30x20   354x236       30x30   354x354
+  30x60   354x709       30x90   354x1063      38x70   449x827
+  40x30   472x354       40x40   472x472       40x60   472x709
+  40x100  472x1181      50x30   576x354       50x40   576x472
+
+Several small labels side by side (L) or in rows (R), given as the size of one:
+
+  15x8 2L3R    6x12 4L    10x20 4L    22x6 2R    30x10 2R    50x10 2R    50x15 2R
+
+On these rolls, "nbcli labels" shows the size of one small label. To print the
+whole group, draw it as one image and give its full size with --size. The warning
+about the size is then expected. Each group counts as one in labels_left, which
+makes that number too high.
+
+The labels sit side by side with no gap, so the whole group is:
+
+  6x12 4L     24x12   283x142
+  10x20 4L    40x20   472x236
+
+The rolls with rows have not been measured yet.
 
 Examples:
   nbcli labels

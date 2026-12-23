@@ -2,11 +2,31 @@ package main
 
 import (
 	"flag"
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/szfate/nbcli/internal/label"
 )
+
+func TestStockSizesInDots(t *testing.T) {
+	rows := regexp.MustCompile(`(\d+x\d+) +(\d+x\d+)`).FindAllStringSubmatch(commandHelp["labels"], -1)
+	if len(rows) == 0 {
+		t.Fatal("no label sizes in the help")
+	}
+	for _, row := range rows {
+		size, err := label.ParseSize(row[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		w, h := size.Dots()
+		if want := fmt.Sprintf("%dx%d", w, h); row[2] != want {
+			t.Errorf("%s: help says %s dots, want %s", row[1], row[2], want)
+		}
+	}
+}
 
 func TestHelpCoversEveryOption(t *testing.T) {
 	documented := regexp.MustCompile(`(?m)^  --?([a-z]+) `)

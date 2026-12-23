@@ -22,6 +22,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	_ "golang.org/x/image/bmp"
+	_ "golang.org/x/image/webp"
+
 	"github.com/szfate/nbcli/internal/b2pro"
 	"github.com/szfate/nbcli/internal/ble"
 	"github.com/szfate/nbcli/internal/classic"
@@ -462,6 +465,13 @@ func chooseSize(asked, saved string, loaded *b2pro.Label) (size label.Size, warn
 	return size, "", errors.New("the label size is unknown: add --size 50x30, or save it with nbcli config --size 50x30")
 }
 
+// isImage tells images from text. Text can start like an image, as "BMW" does like
+// a BMP, but only images have zero bytes or are not UTF-8.
+func isImage(b []byte) bool {
+	return strings.HasPrefix(http.DetectContentType(b), "image/") &&
+		(bytes.IndexByte(b, 0) >= 0 || !utf8.Valid(b))
+}
+
 // readInput loads an image file, or an image or text from stdin.
 func readInput(name string, stdin io.Reader, c *label.Content) error {
 	var b []byte
@@ -474,7 +484,7 @@ func readInput(name string, stdin io.Reader, c *label.Content) error {
 	if err != nil {
 		return err
 	}
-	if name == "-" && !strings.HasPrefix(http.DetectContentType(b), "image/") {
+	if name == "-" && !isImage(b) {
 		if !utf8.Valid(b) {
 			return errors.New("stdin is neither an image nor UTF-8 text")
 		}
