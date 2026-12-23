@@ -106,7 +106,7 @@ nbcli print testdata/ruler-30x20.png --size 30x20 --debug
 |---------|------------|-------------------|----------------------|------------|
 | Windows | yes        | prints            | connects, can drop   | not tested |
 | Linux   | yes        | not supported     | not tested           | not tested |
-| macOS   | not tested | not supported     | not tested           | not tested |
+| macOS   | yes        | not supported     | not tested           | not tested |
 
 On Windows, pair the printer in the Bluetooth settings first. `nbcli` then uses
 Bluetooth Classic, and falls back to Low Energy only if the printer is not paired.
