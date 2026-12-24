@@ -11,13 +11,22 @@ const (
 	labelWithGaps = 1
 	speedNormal   = 1
 
+	colorBlack    = 0
+	colorBlackRed = 1 // the printer slows down by itself
+
 	// MaxLabels limits one job, so that a mistake cannot empty a roll.
 	MaxLabels = 100
 
 	pageTimeout  = 15 * time.Second
-	labelTime    = 3 * time.Second // generous time to print one label
+	labelTime    = 3 * time.Second  // generous time to print one label
+	colorRowTime = time.Second / 60 // generous extra time per row in color, seen to be about 1/120
 	stallTimeout = 20 * time.Second
 	pollInterval = 300 * time.Millisecond
+
+	// When the roll ends, the printer first says that the paper did not come out,
+	// and within a second that there is no paper.
+	faultPaperStuck = 0x08
+	faultSettleTime = time.Second
 )
 
 // Job is one or more label designs and how to print them.
@@ -25,6 +34,18 @@ type Job struct {
 	Pages   []*Bitmap
 	Copies  int // of each page
 	Density int
+}
+
+// color reports whether the job prints in black and red. Validate checks that all
+// pages agree.
+func (j Job) color() bool { return j.Pages[0].Red != nil }
+
+// timeToPrint is a generous time to print one label.
+func timeToPrint(b *Bitmap) time.Duration {
+	if b.Red == nil {
+		return labelTime
+	}
+	return labelTime + time.Duration(b.H)*colorRowTime
 }
 
 // CheckSettings reports why a job with this many designs cannot be printed, or
@@ -54,6 +75,9 @@ func (j Job) Validate() error {
 				return fmt.Errorf("label %d: %w", i+1, err)
 			}
 			return err
+		}
+		if (b.Red != nil) != j.color() {
+			return errors.New("one job cannot mix labels with and without color")
 		}
 	}
 	return nil
@@ -142,7 +166,11 @@ func (p *Printer) labelType(ctx context.Context) byte {
 // runJob reports whether any image data was sent. Until then nothing can print.
 func (p *Printer) runJob(ctx context.Context, j Job, res *Result) (rowsSent bool, err error) {
 	totalHi, totalLo := u16(j.total())
-	start := []byte{totalHi, totalLo, 0, 0, 0, 0, 0, speedNormal, 0}
+	color := byte(colorBlack)
+	if j.color() {
+		color = colorBlackRed
+	}
+	start := []byte{totalHi, totalLo, 0, 0, 0, 0, color, speedNormal, 0}
 	if _, err := p.request(ctx, cmdPrintStart, start, respPrintStart, replyTimeout); err != nil {
 		return false, fmt.Errorf("start: %w", err)
 	}
@@ -154,9 +182,9 @@ func (p *Printer) runJob(ctx context.Context, j Job, res *Result) (rowsSent bool
 			return rowsSent, err
 		}
 		// The printer may only take the next page once it has printed this one.
-		timeout = pageTimeout + time.Duration(j.Copies)*labelTime
+		timeout = pageTimeout + time.Duration(j.Copies)*timeToPrint(b)
 	}
-	if err := p.waitPrinted(ctx, j.total(), res); err != nil {
+	if err := p.waitPrinted(ctx, j, res); err != nil {
 		return rowsSent, err
 	}
 	if _, err := p.request(ctx, cmdPrintEnd, []byte{1}, respPrintEnd, replyTimeout); err != nil {
@@ -206,9 +234,15 @@ func (p *Printer) sendPage(ctx context.Context, b *Bitmap, copies int, timeout t
 // waitPrinted polls until the printer has counted every label. Ending the job
 // earlier would cut the last label off. Only the page counter is trusted: the
 // B2 Pro does not report feed progress as a percentage.
-func (p *Printer) waitPrinted(ctx context.Context, total int, res *Result) error {
+func (p *Printer) waitPrinted(ctx context.Context, j Job, res *Result) error {
+	total := j.total()
+	patience := stallTimeout
+	for _, b := range j.Pages {
+		patience = max(patience, stallTimeout-labelTime+timeToPrint(b))
+	}
 	var last string
-	stalled := time.Now().Add(stallTimeout)
+	settled := false
+	stalled := time.Now().Add(patience)
 	for {
 		b, err := p.request(ctx, cmdPrintStatus, []byte{1}, respPrintStatus, replyTimeout)
 		if err != nil {
@@ -217,8 +251,18 @@ func (p *Printer) waitPrinted(ctx context.Context, total int, res *Result) error
 		if len(b) < 4 {
 			return fmt.Errorf("check progress: unexpected reply %x", b)
 		}
-		if len(b) == 10 && b[6] != 0 {
-			return &PrinterError{Code: b[6]}
+		// Firmware 2.13 sends 11 bytes.
+		if len(b) >= 10 && b[6] != 0 {
+			if b[6] != faultPaperStuck || settled {
+				return &PrinterError{Code: b[6]}
+			}
+			settled = true
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(faultSettleTime):
+			}
+			continue
 		}
 		res.Printed = min(beInt(b[:2]), total)
 		if res.Printed == total {
@@ -226,7 +270,7 @@ func (p *Printer) waitPrinted(ctx context.Context, total int, res *Result) error
 		}
 		if state := string(b[:4]); state != last {
 			last = state
-			stalled = time.Now().Add(stallTimeout)
+			stalled = time.Now().Add(patience)
 		} else if time.Now().After(stalled) {
 			return errors.New("the printer stopped making progress")
 		}

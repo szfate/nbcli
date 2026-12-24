@@ -18,6 +18,7 @@ const (
 	cmdPaperInfo     = 0x59
 	cmdEmptyRow      = 0x84
 	cmdBitmapRow     = 0x85
+	cmdColorRow      = 0x8A
 	cmdPrintStatus   = 0xA3
 	cmdPrinterStatus = 0xA5
 	cmdCapabilities  = 0xAF

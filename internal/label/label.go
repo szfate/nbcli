@@ -73,13 +73,18 @@ type Content struct {
 	Dither bool // approximate greys in Image with dot patterns
 	Text   string
 	QR     string
+	Color  bool   // print in black and red, for labels that can
+	Red    bool   // print Text in red; needs Color
 	Font   []byte // TrueType or OpenType data; empty selects the built-in font
 }
 
 // Render draws the content to fill a label.
 func Render(size Size, c Content) (*b2pro.Bitmap, error) {
 	w, h := size.Dots()
-	canvas := image.NewGray(image.Rect(0, 0, w, h))
+	var canvas stddraw.Image = image.NewGray(image.Rect(0, 0, w, h))
+	if c.Color {
+		canvas = image.NewRGBA(canvas.Bounds())
+	}
 	stddraw.Draw(canvas, canvas.Bounds(), image.White, image.Point{}, stddraw.Src)
 
 	text := strings.TrimSpace(strings.ReplaceAll(c.Text, "\r\n", "\n"))
@@ -110,14 +115,18 @@ func Render(size Size, c Content) (*b2pro.Bitmap, error) {
 		}
 	}
 	if text != "" {
-		if err := drawText(canvas, area, text, c.Font); err != nil {
+		ink := image.Black
+		if c.Color && c.Red {
+			ink = image.NewUniform(red)
+		}
+		if err := drawText(canvas, area, text, c.Font, ink); err != nil {
 			return nil, err
 		}
 	}
-	return b2pro.FromGray(canvas), nil
+	return toBitmap(canvas), nil
 }
 
-func renderImage(canvas *image.Gray, c Content) (*b2pro.Bitmap, error) {
+func renderImage(canvas stddraw.Image, c Content) (*b2pro.Bitmap, error) {
 	src, err := rotate(c.Image, c.Rotate)
 	if err != nil {
 		return nil, err
@@ -137,11 +146,25 @@ func renderImage(canvas *image.Gray, c Content) (*b2pro.Bitmap, error) {
 		draw.CatmullRom.Scale(canvas, dst, src, src.Bounds(), draw.Over, nil)
 	}
 	if c.Dither {
-		p := image.NewPaletted(canvas.Bounds(), color.Palette{color.White, color.Black})
+		palette := color.Palette{color.White, color.Black}
+		if c.Color {
+			palette = append(palette, red)
+		}
+		p := image.NewPaletted(canvas.Bounds(), palette)
 		stddraw.FloydSteinberg.Draw(p, p.Bounds(), canvas, image.Point{})
 		stddraw.Draw(canvas, canvas.Bounds(), p, image.Point{}, stddraw.Src)
 	}
-	return b2pro.FromGray(canvas), nil
+	return toBitmap(canvas), nil
+}
+
+var red = color.RGBA{R: 255, A: 255}
+
+// toBitmap decides the color of each dot.
+func toBitmap(canvas stddraw.Image) *b2pro.Bitmap {
+	if c, ok := canvas.(*image.RGBA); ok {
+		return b2pro.FromColor(c)
+	}
+	return b2pro.FromGray(canvas.(*image.Gray))
 }
 
 func rotate(src image.Image, degrees int) (image.Image, error) {
@@ -171,7 +194,7 @@ func rotate(src image.Image, degrees int) (image.Image, error) {
 }
 
 // drawQR centres a code in area, including the white border scanners need.
-func drawQR(canvas *image.Gray, area image.Rectangle, content string) error {
+func drawQR(canvas stddraw.Image, area image.Rectangle, content string) error {
 	q, err := qrcode.New(content, qrcode.Medium)
 	if err != nil {
 		return fmt.Errorf("make QR code: %w", err)
@@ -196,7 +219,7 @@ func drawQR(canvas *image.Gray, area image.Rectangle, content string) error {
 }
 
 // drawText centres the text at the largest size that fits, wrapping at spaces.
-func drawText(canvas *image.Gray, area image.Rectangle, text string, fontData []byte) error {
+func drawText(canvas stddraw.Image, area image.Rectangle, text string, fontData []byte, ink image.Image) error {
 	if len(fontData) == 0 {
 		fontData = gobold.TTF
 	}
@@ -229,7 +252,7 @@ func drawText(canvas *image.Gray, area image.Rectangle, text string, fontData []
 	y := area.Min.Y + (area.Dy()-step*len(lines))/2 + face.Metrics().Ascent.Ceil()
 	for _, line := range lines {
 		x := area.Min.X + (area.Dx()-font.MeasureString(face, line).Ceil())/2
-		d := font.Drawer{Dst: canvas, Src: image.Black, Face: face, Dot: fixed.P(x, y)}
+		d := font.Drawer{Dst: canvas, Src: ink, Face: face, Dot: fixed.P(x, y)}
 		d.DrawString(line)
 		y += step
 	}

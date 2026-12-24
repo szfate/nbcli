@@ -53,6 +53,11 @@ nbcli print --text "..." --copies 2
   is the same on all of them; for different codes, run `print` once per label.
 - Pass text with `--text`. Windows PowerShell can turn letters such as õ or ä
   into `?` when text is piped in.
+- On a roll that prints in black and red, always add `--color`, also for black
+  text. `--red` prints the text in red, and turns on `--color`. In an image, draw
+  the red parts in pure red (#ff0000). Add `--density 4` for a darker red. nbcli
+  cannot tell if such a roll is loaded, so if the user wants red but has not said
+  that it is, ask.
 - For any other layout, draw a black and white PNG and print that. Make it exactly
   `width_dots` x `height_dots` from `nbcli labels`, so that it is not scaled. The
   same output has the `dpi`, to turn mm into dots: mm / 25.4 * dpi. Add `--dither`
@@ -64,7 +69,8 @@ nbcli print --text "..." --copies 2
   - Labels wider than the print head (48.8 mm) stay white at the sides, about
     1.2 mm in total on a 50 mm label. `width_dots` already leaves that out.
   - Dots are black or white. Without `--dither`, anything darker than mid-grey
-    turns black and the rest white, so draw text without smoothed edges.
+    turns black and the rest white (red needs `--color`), so draw text without
+    smoothed edges.
   - Text in a font size under 20 dots (1.7 mm) is hard to read.
   - A QR code needs at least 3 whole dots per square, and a white border 4
     squares wide.
@@ -86,4 +92,7 @@ Prefer one job with several labels to several jobs. A job is at most 100 labels.
   save it with `nbcli config --printer NAME`.
 - Cannot connect: it has already retried. Ask the user to check that the printer
   is on and that the printer's own app is closed on their phone and computer.
+- "no paper" after printing started: the roll probably ran out. Its last label may
+  have printed well without being confirmed, so ask the user to look at it before
+  you print it again.
 - Lid open or no paper: tell the user and wait.

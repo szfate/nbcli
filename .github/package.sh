@@ -13,7 +13,7 @@ esac
 
 name=nbcli-$version-$label-$arch
 mkdir -p "dist/$name/skills"
-CGO_ENABLED=$cgo GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-s -w" -o "dist/$name/$exe" .
+CGO_ENABLED=$cgo GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.version=$version" -o "dist/$name/$exe" .
 cp README.md LICENSE THIRD_PARTY_NOTICES.txt "dist/$name/"
 cp -R skills/nbcli "dist/$name/skills/"
 

@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -105,6 +106,22 @@ func main() {
 	}
 }
 
+// version is set when a release is built: see .github/package.sh.
+var version string
+
+// currentVersion returns the version without the tag's "v". Programs built with
+// go install or go build take it from what Go recorded.
+func currentVersion() string {
+	v := version
+	if info, ok := debug.ReadBuildInfo(); v == "" && ok {
+		v = info.Main.Version
+	}
+	if v == "" || v == "(devel)" {
+		return "unknown"
+	}
+	return strings.TrimPrefix(v, "v")
+}
+
 type options struct {
 	printer, size, text, qr, font, out string
 	density, copies, rotate            int
@@ -112,6 +129,7 @@ type options struct {
 	timeout                            int           // seconds to reach each of several printers; 0 means no limit
 	limit                              time.Duration // to reach this printer; 0 means none
 	dither, debug, lines               bool
+	color, red                         bool
 }
 
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
@@ -122,6 +140,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 
 	if cmd == "help" || cmd == "-h" || cmd == "--help" {
 		return writeHelp(stdout, args)
+	}
+	if cmd == "--version" {
+		cmd = "version"
 	}
 	var o options
 	fs, maxInputs := newFlags(cmd, &o)
@@ -137,6 +158,11 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 	if len(inputs) > maxInputs {
 		return fmt.Errorf("unexpected argument %q: see nbcli help %s", inputs[maxInputs], cmd)
+	}
+
+	if cmd == "version" {
+		_, err := fmt.Fprintln(stdout, "nbcli", currentVersion())
+		return err
 	}
 
 	cfg, err := config.Load()
@@ -206,6 +232,8 @@ func newFlags(cmd string, o *options) (fs *flag.FlagSet, maxInputs int) {
 		fs.StringVar(&o.font, "font", "", "")
 		fs.IntVar(&o.rotate, "rotate", 0, "")
 		fs.BoolVar(&o.dither, "dither", false, "")
+		fs.BoolVar(&o.color, "color", false, "")
+		fs.BoolVar(&o.red, "red", false, "")
 	}
 	printerFlags := func() {
 		fs.StringVar(&o.printer, "printer", "", "")
@@ -213,7 +241,7 @@ func newFlags(cmd string, o *options) (fs *flag.FlagSet, maxInputs int) {
 		fs.BoolVar(&o.debug, "debug", false, "")
 	}
 	switch cmd {
-	case "scan":
+	case "scan", "version":
 	case "status":
 		printerFlags()
 	case "labels":
@@ -453,7 +481,7 @@ func runConfig(cfg config.Config, o options, set map[string]bool, stdout io.Writ
 
 // readContents returns what to draw on each label, in order.
 func readContents(o options, inputs []string, stdin io.Reader) ([]label.Content, error) {
-	base := label.Content{Text: o.text, QR: o.qr, Rotate: o.rotate, Dither: o.dither}
+	base := label.Content{Text: o.text, QR: o.qr, Rotate: o.rotate, Dither: o.dither, Color: o.color || o.red, Red: o.red}
 	if o.font != "" {
 		var err error
 		if base.Font, err = os.ReadFile(o.font); err != nil {
@@ -480,6 +508,9 @@ func readContents(o options, inputs []string, stdin io.Reader) ([]label.Content,
 	for _, c := range contents {
 		if c.Image == nil && (o.rotate != 0 || o.dither) {
 			return nil, errors.New("--rotate and --dither only apply to images")
+		}
+		if o.red && strings.TrimSpace(c.Text) == "" {
+			return nil, errors.New("--red only applies to text: for images, use --color")
 		}
 		if !o.lines {
 			out = append(out, c)

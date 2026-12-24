@@ -117,3 +117,68 @@ func TestRenderErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestColor(t *testing.T) {
+	colors := []struct {
+		c    color.Color
+		want string
+	}{
+		{color.White, "white"},
+		{color.Black, "black"},
+		{color.RGBA{255, 0, 0, 255}, "red"},
+		{color.RGBA{192, 80, 77, 255}, "red"},
+		{color.RGBA{130, 125, 120, 255}, "black"}, // colour noise
+		{color.RGBA{0, 0, 255, 255}, "black"},
+		{color.RGBA{255, 255, 0, 255}, "white"},
+		{color.RGBA{255, 200, 200, 255}, "white"},
+		{color.Transparent, "white"},
+	}
+	src := image.NewNRGBA(image.Rect(0, 0, 576, 354))
+	for x, c := range colors {
+		src.Set(x, 0, c.c)
+	}
+	b, err := Render(Size{50, 30}, Content{Image: src, Color: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for x, c := range colors {
+		got := "white"
+		if b.Black(x, 0) {
+			got = "black"
+		} else if b.IsRed(x, 0) {
+			got = "red"
+		}
+		if got != c.want {
+			t.Errorf("%v prints %s, want %s", c.c, got, c.want)
+		}
+	}
+	plain, err := Render(Size{50, 30}, Content{Image: src})
+	if err != nil || plain.Red != nil {
+		t.Errorf("red without color (%v)", err)
+	}
+}
+
+func TestRedText(t *testing.T) {
+	b, err := Render(Size{50, 30}, Content{Text: "Hot", QR: "x", Color: true, Red: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var black, red [2]int // dots in the left part, with the code, and in the right
+	for y := range b.H {
+		for x := range b.W {
+			side := 0
+			if x >= b.W*6/10 {
+				side = 1
+			}
+			if b.Black(x, y) {
+				black[side]++
+			}
+			if b.IsRed(x, y) {
+				red[side]++
+			}
+		}
+	}
+	if black[0] == 0 || red[1] == 0 || red[0] != 0 {
+		t.Errorf("black %v, red %v", black, red)
+	}
+}

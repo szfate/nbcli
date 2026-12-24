@@ -3,6 +3,7 @@ package b2pro_test
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math/rand"
@@ -272,5 +273,94 @@ func TestDroppedLinkIsReportedQuickly(t *testing.T) {
 	}
 	if d := time.Since(start); d > 3*time.Second {
 		t.Errorf("took %v", d)
+	}
+}
+
+// keepRows records the image rows sent, as hex.
+type keepRows struct {
+	*simprinter.Printer
+	rows []string
+}
+
+func (k *keepRows) Write(b []byte) error {
+	if b[2] == 0x8A {
+		k.rows = append(k.rows, hex.EncodeToString(b))
+	}
+	return k.Printer.Write(b)
+}
+
+// The expected packets were sent to a real printer by niimbluelib (issue 22).
+func TestColorRowsMatchCapture(t *testing.T) {
+	b := b2pro.NewColorBitmap(576, 266)
+	fill := func(plane []byte, from, to int, dots string) {
+		row, err := hex.DecodeString(dots)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for y := from; y < to; y++ {
+			copy(plane[y*b.Stride:], row)
+		}
+	}
+	const zeros = "0000000000000000000000000000000000000000"
+	sides := zeros + "0f8000000000000000000000000007c0"
+	fill(b.Red, 148, 153, sides)
+	for y := 148; y < 153; y++ {
+		copy(b.Row(y)[42:], bytes.Repeat([]byte{0xff}, 15))
+	}
+	fill(b.Bits, 261, 266, zeros+zeros+"0000"+"fffffffffffffffffffffffffffffc")
+	k := &keepRows{Printer: &simprinter.Printer{}}
+	p, err := b2pro.Open(context.Background(), k, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Print(context.Background(), b2pro.Job{Pages: []*b2pro.Bitmap{b}, Copies: 1, Density: 3}); err != nil || len(k.Problems) > 0 {
+		t.Fatalf("err = %v, problems %v", err, k.Problems)
+	}
+	sent := strings.Join(k.rows, "\n")
+	for _, want := range []string{
+		"55558a0500840000" + "94", // blank rows
+		"55558a4d0285010505" + zeros + zeros + "0000" + "fffffffffffffffffffffffffffffc",
+		"55558a5f0300940500" + zeros[2:] + "0f8000000000000000000000000007c0",
+	} {
+		if !strings.Contains(sent, want) {
+			t.Errorf("no packet starts with %s in\n%s", want, sent)
+		}
+	}
+}
+
+func TestPrintInColor(t *testing.T) {
+	b := b2pro.NewColorBitmap(b2pro.HeadDots, 700)
+	r := rand.New(rand.NewSource(1))
+	r.Read(b.Bits[:300*b.Stride]) // rows 0-299 have black, 100-399 red, the rest neither
+	r.Read(b.Red[100*b.Stride : 400*b.Stride])
+	for i := range b.Red {
+		b.Red[i] &^= b.Bits[i]
+	}
+	sim := &simprinter.Printer{}
+	res, err := open(t, sim).Print(context.Background(), b2pro.Job{Pages: []*b2pro.Bitmap{b}, Copies: 2, Density: 3})
+	if err != nil || len(sim.Problems) > 0 {
+		t.Fatalf("err = %v, problems %v", err, sim.Problems)
+	}
+	if !sim.Color || res.Printed != 2 || len(sim.Labels) != 2 {
+		t.Fatalf("color %v, result %+v, %d labels", sim.Color, res, len(sim.Labels))
+	}
+	if got := sim.Labels[1]; !bytes.Equal(got.Bits, b.Bits) || !bytes.Equal(got.Red, b.Red) {
+		t.Error("the printed image differs from the one sent")
+	}
+	mixed := b2pro.Job{Pages: []*b2pro.Bitmap{b, testBitmap()}, Copies: 1, Density: 3}
+	if mixed.Validate() == nil {
+		t.Error("a job with and without color was accepted")
+	}
+}
+
+func TestRollRunsOut(t *testing.T) {
+	t.Parallel()
+	for first, want := range map[byte]byte{0: 0x02, 0x08: 0x02} {
+		sim := &simprinter.Printer{FirstFault: first, StatusFault: 0x02}
+		_, err := open(t, sim).Print(context.Background(), b2pro.Job{Pages: pages(1), Copies: 1, Density: 3})
+		var fault *b2pro.PrinterError
+		if !errors.As(err, &fault) || fault.Code != want {
+			t.Errorf("first fault %#x: err = %v, want code %#x", first, err, want)
+		}
 	}
 }

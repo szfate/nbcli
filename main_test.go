@@ -222,6 +222,22 @@ func TestUsageErrors(t *testing.T) {
 	}
 }
 
+func TestVersion(t *testing.T) {
+	setup(t, nil)
+	old := version
+	t.Cleanup(func() { version = old })
+	version = "v1.2.3"
+	for _, arg := range []string{"version", "--version"} {
+		if out, err := cli("", arg); err != nil || out != "nbcli 1.2.3\n" {
+			t.Errorf("%s: %q, %v", arg, out, err)
+		}
+	}
+	version = ""
+	if out, err := cli("", "version"); err != nil || len(strings.Fields(out)) != 2 {
+		t.Errorf("not a release: %q, %v", out, err)
+	}
+}
+
 func TestConnectIsRetried(t *testing.T) {
 	setup(t, nil)
 	for failures, wantErr := range map[int]bool{2: false, 3: true} {
@@ -582,5 +598,54 @@ func TestLabelsLeft(t *testing.T) {
 	}
 	if l := describe("p", b2pro.Status{Label: loaded, Roll: &b2pro.Roll{}}); l.Left != nil {
 		t.Errorf("unknown capacity: %d left", *l.Left)
+	}
+}
+
+func TestColorOptions(t *testing.T) {
+	sim := &simprinter.Printer{}
+	setup(t, sim)
+	dir := t.TempDir()
+	red := image.NewRGBA(image.Rect(0, 0, 20, 10))
+	for i := range red.Pix {
+		red.Pix[i] = []byte{255, 0, 0, 255}[i%4]
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, red); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "red.png")
+	if err := os.WriteFile(file, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	to := []string{"--size", "50x30", "--printer", "B2 Pro-TEST"}
+	for i, args := range [][]string{{file, "--color"}, {"--text", "Hot", "--red"}, {"--text", "Hot"}} {
+		if _, err := cli("", append(append([]string{"print"}, args...), to...)...); err != nil || len(sim.Problems) > 0 {
+			t.Fatalf("%v: err = %v, problems %v", args, err, sim.Problems)
+		}
+		if want := i < 2; sim.Color != want || (sim.Labels[i].Red != nil) != want {
+			t.Errorf("%v: color is %v", args, sim.Color)
+		}
+	}
+	if b := sim.Labels[0]; !b.IsRed(b.W/2, b.H/2) || b.Black(b.W/2, b.H/2) {
+		t.Error("the red image did not print red")
+	}
+	preview := filepath.Join(dir, "p.png")
+	if _, err := cli("", "preview", file, "--color", "-o", preview, "--size", "50x30"); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(preview)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	img, err := png.Decode(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, g, b, _ := img.At(288, 177).RGBA(); r != 0xffff || g != 0 || b != 0 {
+		t.Errorf("the preview shows %x %x %x, want red", r, g, b)
+	}
+	if _, err := cli("", append([]string{"print", file, "--red"}, to...)...); err == nil || !strings.Contains(err.Error(), "--color") {
+		t.Errorf("--red with an image: err = %v", err)
 	}
 }

@@ -18,6 +18,7 @@ Commands:
   config     show or save the default printer, label size and density
   preview    save an image of exactly what would be printed
   print      print labels
+  version    show the version of nbcli
   help       show this page, or the details of one command
 
 Run "nbcli help COMMAND" for its options, output and examples.
@@ -59,6 +60,14 @@ Images:
   --rotate DEG     turn the image clockwise by 90, 180 or 270 degrees
   --dither         turn greys into dot patterns, for photos
 
+Black and red labels:
+  --color          print in black and red. Use it for everything on such a roll:
+                   without it the printer runs too fast for these labels. Red
+                   parts of an image print red. It has no use on other rolls, and
+                   nbcli cannot tell which kind is loaded
+  --red            print the text in red, and any QR code in black; this turns on
+                   --color
+
 Good to know when drawing an image:
   - No margin is added: an image of the exact size prints to the label's edges.
   - The position seems accurate to about 2 dots (0.2 mm). On a 15x8 2L3R roll,
@@ -67,7 +76,8 @@ Good to know when drawing an image:
     total on a 50 mm label. Draw those 576 dots wide: a wider image is
     shrunk to fit.
   - Dots are black or white. Without --dither, anything darker than mid-grey turns
-    black and the rest white.
+    black and the rest white. With --color, clear reds print red, best drawn as
+    pure red (#ff0000); other colors turn black or white.
   - Text in a font size under 20 dots (1.7 mm) is hard to read.
   - A QR code needs at least 3 dots per square, and a white border 4 squares wide.
 
@@ -152,6 +162,12 @@ The labels in a group touch, with no gap between them, so the whole group is:
 Examples:
   nbcli labels
   nbcli labels "B2 Pro-XXXXXXXXXX"
+`,
+
+	"version": `Show the version of nbcli, as text: "nbcli 1.2.3".
+
+Usage:
+  nbcli version
 `,
 
 	"status": `Show the state of one printer. This does not move the paper.
@@ -262,11 +278,19 @@ If the connection fails before any label data is sent, it is tried again. After
 that nothing is sent twice: the error says how many labels were confirmed. Check
 the printer before you print again, or you may get duplicates.
 
+The last label on a roll can end with the error "no paper" and not be confirmed,
+even if it printed well. It can also stick to the roll and print badly: loosen it
+by hand first.
+
+On black and red labels, --density 4 gives a darker red than the default 3.
+
 Examples:
   nbcli print --text "Shelf 4"
   nbcli print --text "Shelf 4" --qr https://example.com/4 --copies 2
   nbcli print a.png b.png c.png
   nbcli print photo.jpg --dither --rotate 90
+  nbcli print warning.png --color --density 4
+  nbcli print --text "Fragile" --red
   nbcli print --text "One label" --size 40x30 --printer usb
 `,
 }

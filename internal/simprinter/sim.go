@@ -19,6 +19,7 @@ type Printer struct {
 	LidOpen     bool   // reported in the heartbeat
 	NoPaper     bool   // reported in the heartbeat
 	StatusFault byte   // error code reported while printing
+	FirstFault  byte   // reported once before StatusFault
 	FaultAfter  int    // labels printed before StatusFault
 	Paper       []byte // payload of the paper info reply; nil is unsupported
 	Roll        []byte // payload of the roll's tag; nil is no tag
@@ -37,6 +38,7 @@ type Printer struct {
 	page      *b2pro.Bitmap
 	nextRow   int
 	printing  bool
+	Color     bool // the last job was in black and red
 	total     int
 	copies    int
 	queue     []*b2pro.Bitmap // labels received but not yet printed
@@ -80,7 +82,7 @@ func reply(cmd byte, data ...byte) []byte { return b2pro.Packet{Cmd: cmd, Data: 
 
 func (s *Printer) handle(p b2pro.Packet) []byte {
 	d := p.Data
-	if p.Cmd == 0x84 || p.Cmd == 0x85 {
+	if p.Cmd == 0x84 || p.Cmd == 0x85 || p.Cmd == 0x8A {
 		s.row(p)
 		return nil
 	}
@@ -144,13 +146,18 @@ func (s *Printer) handle(p b2pro.Packet) []byte {
 		}
 		s.printing, s.queue, s.counter = true, nil, 0
 		s.total = int(binary.BigEndian.Uint16(d))
+		s.Color = d[6] == 1
 		return reply(0x02, 1)
 	case 0x13:
 		if len(d) != 13 {
 			s.problem("SetPageSize has %d bytes, want 13", len(d))
 			return nil
 		}
-		s.page = b2pro.NewBitmap(int(binary.BigEndian.Uint16(d[2:])), int(binary.BigEndian.Uint16(d)))
+		newPage := b2pro.NewBitmap
+		if s.Color {
+			newPage = b2pro.NewColorBitmap
+		}
+		s.page = newPage(int(binary.BigEndian.Uint16(d[2:])), int(binary.BigEndian.Uint16(d)))
 		s.copies = int(binary.BigEndian.Uint16(d[4:]))
 		s.nextRow = 0
 		return reply(0x14, 1)
@@ -170,7 +177,11 @@ func (s *Printer) handle(p b2pro.Packet) []byte {
 		return append(reply(0xD3, byte(last>>8), byte(last), 1), reply(0xE4, 1)...)
 	case 0xA3:
 		if len(s.queue) > 0 && s.StatusFault != 0 && s.counter >= s.FaultAfter {
-			return reply(0xB3, 0, byte(s.counter), 0, 0, 0, 0, s.StatusFault, 0, 0, 0)
+			fault := s.StatusFault
+			if s.FirstFault != 0 {
+				fault, s.FirstFault = s.FirstFault, 0
+			}
+			return reply(0xB3, 0, byte(s.counter), 0, 0, 0, 0, fault, 0, 0, 0, 0)
 		}
 		if len(s.queue) > 0 {
 			s.counter++
@@ -178,7 +189,7 @@ func (s *Printer) handle(p b2pro.Packet) []byte {
 			s.queue = s.queue[1:]
 		}
 		// Feed progress deliberately never reaches 100.
-		return reply(0xB3, 0, byte(s.counter), 100, 7, 0, 0, 0, 0, 0, 0)
+		return reply(0xB3, 0, byte(s.counter), 100, 7, 0, 0, 0, 0, 0, 0, 0)
 	case 0xF3:
 		if s.printing && len(s.queue) > 0 && s.StatusFault == 0 {
 			s.problem("job ended after %d of %d labels", s.counter, s.total)
@@ -194,6 +205,14 @@ func (s *Printer) row(p b2pro.Packet) {
 	d := p.Data
 	if s.page == nil || !s.printing {
 		s.problem("row outside a page")
+		return
+	}
+	if s.Color != (p.Cmd == 0x8A) {
+		s.problem("row %#02x in a job with color %v", p.Cmd, s.Color)
+		return
+	}
+	if s.Color {
+		s.colorRow(d)
 		return
 	}
 	pos := int(binary.BigEndian.Uint16(d))
@@ -220,4 +239,53 @@ func (s *Printer) row(p b2pro.Packet) {
 		}
 	}
 	s.nextRow = pos + repeat
+}
+
+// colorRow decodes a row of a black and red label.
+func (s *Printer) colorRow(d []byte) {
+	mode, d := d[0], d[1:]
+	if mode != 3 { // All but mixed rows name the kind of row that follows.
+		if want := map[byte]byte{0: 0x84, 1: 0x85, 2: 0x85}[mode]; want == 0 || d[0] != want {
+			s.problem("color row of kind %d, %#02x", mode, d[0])
+			return
+		}
+		d = d[1:]
+	}
+	pos, repeat, data := int(binary.BigEndian.Uint16(d)), int(d[2]), d[3:]
+	if pos != s.nextRow {
+		s.problem("row %d arrived, expected %d", pos, s.nextRow)
+	}
+	s.nextRow = pos + repeat
+	stride := s.page.Stride
+	black, red := make([]byte, stride), make([]byte, stride)
+	switch {
+	case mode == 0 && len(data) == 0:
+	case mode == 1 && len(data) == stride:
+		red = data
+	case mode == 2 && len(data) == stride:
+		black = data
+	case mode == 3 && len(data) >= stride:
+		dots, reds := data[:stride], data[stride:]
+		for i, v := range dots {
+			if v == 0 {
+				continue
+			}
+			if len(reds) == 0 {
+				s.problem("row %d lacks colors", pos)
+				return
+			}
+			red[i], black[i] = v&reds[0], v&^reds[0]
+			reds = reds[1:]
+		}
+		if len(reds) > 0 {
+			s.problem("row %d has %d colors too many", pos, len(reds))
+		}
+	default:
+		s.problem("color row %d of kind %d has %d bytes", pos, mode, len(data))
+		return
+	}
+	for i := pos; i < pos+repeat; i++ {
+		copy(s.page.Row(i), black)
+		copy(s.page.Red[i*stride:], red)
+	}
 }

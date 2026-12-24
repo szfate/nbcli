@@ -91,12 +91,26 @@ sharpest result, draw them at the exact size in dots, which `nbcli labels` shows
 `width_dots` and `height_dots` for the loaded roll. At 300 dpi, a 30x20 mm label is
 354x236. The print head is 576 dots wide, so a 50x30 mm label is 576x354.
 
+For labels that print in black and red, add `--color`: red parts of an image then
+print red. Use it for everything on such a roll, also black text, as `nbcli` cannot
+tell which kind is loaded and otherwise prints too fast for it. `--red` prints the
+text in red:
+
+```
+nbcli print warning.png --color --density 4
+nbcli print --text "Fragile" --red
+```
+
+On the roll tried, `--density 4` gave a darker red than the default 3.
+
 No margin is added to images, so they can print to the label's edges. Labels wider
 than the print head (48.8 mm) stay white at the sides, about 1.2 mm in total on a
 50 mm label.
 
 If a print fails after it has started, the error says how many labels were
-confirmed. Check the printer before retrying, or you may print duplicates.
+confirmed. Check the printer before retrying, or you may print duplicates. The last
+label on a roll can end with "no paper" and not be confirmed, even if it printed
+well.
 
 ### Dropped connections
 

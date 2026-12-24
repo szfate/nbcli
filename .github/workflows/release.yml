@@ -46,7 +46,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get install -y ./dist/nbcli_*_amd64.deb
-          nbcli help
+          nbcli version
       - uses: actions/upload-artifact@v7
         if: matrix.targets != ''
         with:
