@@ -100,12 +100,42 @@ confirmed. Check the printer before retrying, or you may print duplicates.
 Use `--debug` to see the traffic. If Bluetooth keeps dropping, disconnect other
 devices, such as headphones, from the same adapter, or use USB.
 
-## Use with Claude
+## Use with AI agents
 
-[skills/nbcli](skills/nbcli/SKILL.md) teaches Claude Code to check the
-printer, preview labels and print them. With `nbcli` on your PATH, copy that
-folder to `~/.claude/skills/`. Only its short description is loaded until a label
-is needed.
+[skills/nbcli](skills/nbcli/SKILL.md) is an [agent skill](https://agentskills.io)
+that teaches coding agents to check the printer, preview labels and print them.
+Agents normally load only its short description until a label is needed.
+
+The packages include the skill but do not turn it on. Link it into your skills
+folder once, and it is updated together with `nbcli`. Many agents, such as Codex,
+Cursor, Gemini CLI, GitHub Copilot and OpenCode, read `~/.agents/skills`. For Claude
+Code, use `~/.claude/skills` instead in the commands below. For others, check their
+documentation.
+
+Homebrew:
+
+```
+mkdir -p ~/.agents/skills
+ln -s "$(brew --prefix)/share/nbcli/skills/nbcli" ~/.agents/skills/nbcli
+```
+
+`.deb` or `.rpm`:
+
+```
+mkdir -p ~/.agents/skills
+ln -s /usr/share/nbcli/skills/nbcli ~/.agents/skills/nbcli
+```
+
+Scoop, in PowerShell:
+
+```
+mkdir -Force ~\.agents\skills
+New-Item -ItemType Junction -Path "$HOME\.agents\skills\nbcli" -Target "$(scoop prefix nbcli)\skills\nbcli"
+```
+
+If you copied the skill there before, remove that copy first. With `go install` or a
+downloaded archive, copy the [skills/nbcli](skills/nbcli) folder there instead of
+linking it, and copy it again when you update `nbcli`.
 
 ## Build
 
