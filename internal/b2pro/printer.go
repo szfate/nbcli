@@ -273,9 +273,7 @@ func (p *Printer) Status(ctx context.Context) (Status, error) {
 		s.DPI = parseDPI(b)
 	}
 	s.Label, _ = p.Label(ctx)
-	if b, err := p.request(ctx, cmdRfidInfo, []byte{1}, respRfidInfo, replyTimeout); err == nil {
-		s.Roll = parseRoll(b)
-	}
+	s.Roll = p.roll(ctx)
 	if !p.t.Connected() {
 		return s, ErrLinkLost
 	}
@@ -328,6 +326,15 @@ func version(b []byte) string {
 		return hex.EncodeToString(b)
 	}
 	return fmt.Sprintf("%d.%02d", b[0], b[1])
+}
+
+// roll reads the roll's tag. It returns nil if there is none or it cannot be read.
+func (p *Printer) roll(ctx context.Context) *Roll {
+	b, err := p.request(ctx, cmdRfidInfo, []byte{1}, respRfidInfo, replyTimeout)
+	if err != nil {
+		return nil
+	}
+	return parseRoll(b)
 }
 
 // parseRoll returns nil when there is no tag or the layout is unknown.

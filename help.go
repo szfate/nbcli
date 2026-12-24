@@ -56,6 +56,8 @@ Images:
 
 Good to know when drawing an image:
   - No margin is added: an image of the exact size prints to the label's edges.
+  - The position seems accurate to about 2 dots (0.2 mm). On a 15x8 2L3R roll,
+    prints came out that much too low, and moving the image up 2 dots fixed it.
   - Labels wider than the print head stay white at the sides, about 1.2 mm in
     total on a 50 mm label. Draw those 576 dots wide: a wider image is
     shrunk to fit.
@@ -118,19 +120,24 @@ mm is followed by its dots:
 
 Several small labels side by side (L) or in rows (R), given as the size of one:
 
-  15x8 2L3R    6x12 4L    10x20 4L    22x6 2R    30x10 2R    50x10 2R    50x15 2R
+  6x12 4L     10x20 4L    12x22 4L    15x8 2L3R
+  22x6 2R     30x10 2R    50x10 2R    50x15 2R
 
 On these rolls, "nbcli labels" shows the size of one small label. To print the
 whole group, draw it as one image and give its full size with --size. The warning
 about the size is then expected. Each group counts as one in labels_left, which
 makes that number too high.
 
-The labels sit side by side with no gap, so the whole group is:
+The labels in a group touch, with no gap between them, so the whole group is:
 
-  6x12 4L     24x12   283x142
-  10x20 4L    40x20   472x236
-
-The rolls with rows have not been measured yet.
+  6x12 4L      24x12   283x142
+  10x20 4L     40x20   472x236
+  12x22 4L     48x22   567x260
+  15x8 2L3R    30x24   354x283
+  30x10 2R     30x20   354x236
+  22x6 2R      22x12   260x142
+  50x10 2R     50x20   576x236
+  50x15 2R     50x30   576x354
 
 Examples:
   nbcli labels

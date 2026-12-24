@@ -21,25 +21,27 @@ type Printer struct {
 	StatusFault byte   // error code reported while printing
 	FaultAfter  int    // labels printed before StatusFault
 	Paper       []byte // payload of the paper info reply; nil is unsupported
+	Roll        []byte // payload of the roll's tag; nil is no tag
 	Mute        byte   // command that never gets a reply
 	LostHellos  int    // number of greetings to ignore
 	DropOn      byte   // command that makes the link drop
 
-	mu       sync.Mutex
-	dec      b2pro.Decoder
-	recv     func([]byte)
-	Commands []byte // every command received except rows, in order
-	Density  int
-	Labels   []*b2pro.Bitmap // finished labels
-	Problems []string        // protocol violations seen
-	page     *b2pro.Bitmap
-	nextRow  int
-	printing bool
-	total    int
-	copies   int
-	queue    []*b2pro.Bitmap // labels received but not yet printed
-	counter  int
-	dropped  bool
+	mu        sync.Mutex
+	dec       b2pro.Decoder
+	recv      func([]byte)
+	Commands  []byte // every command received except rows, in order
+	Density   int
+	LabelType byte
+	Labels    []*b2pro.Bitmap // finished labels
+	Problems  []string        // protocol violations seen
+	page      *b2pro.Bitmap
+	nextRow   int
+	printing  bool
+	total     int
+	copies    int
+	queue     []*b2pro.Bitmap // labels received but not yet printed
+	counter   int
+	dropped   bool
 }
 
 func (s *Printer) Listen(f func([]byte)) error { s.recv = f; return nil }
@@ -125,11 +127,15 @@ func (s *Printer) handle(p b2pro.Packet) []byte {
 		}
 		return reply(0x69, s.Paper...)
 	case 0x1A:
+		if s.Roll != nil {
+			return reply(0x1B, s.Roll...)
+		}
 		return reply(0x1B, 0) // no tag
 	case 0x21:
 		s.Density = int(d[0])
 		return reply(0x31, 1)
 	case 0x23:
+		s.LabelType = d[0]
 		return reply(0x33, 1)
 	case 0x01:
 		if len(d) != 9 {

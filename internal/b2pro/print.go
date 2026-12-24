@@ -107,7 +107,7 @@ func (p *Printer) Print(ctx context.Context, j Job) (Result, error) {
 	if _, err := p.request(ctx, cmdSetDensity, []byte{byte(j.Density)}, respSetDensity, replyTimeout); err != nil {
 		return res, fmt.Errorf("set density: %w", err)
 	}
-	if _, err := p.request(ctx, cmdSetLabelType, []byte{labelWithGaps}, respSetLabelType, replyTimeout); err != nil {
+	if _, err := p.request(ctx, cmdSetLabelType, []byte{p.labelType(ctx)}, respSetLabelType, replyTimeout); err != nil {
 		return res, fmt.Errorf("set label type: %w", err)
 	}
 	rowsSent, err := p.runJob(ctx, j, &res)
@@ -128,6 +128,15 @@ func (p *Printer) Print(ctx context.Context, j Job) (Result, error) {
 		return res, err
 	}
 	return res, &StartedError{Printed: res.Printed, Total: j.total(), Err: err}
+}
+
+// labelType tells the printer how to find the start of each label. The roll's tag
+// says which type it is, such as 5 for transparent labels.
+func (p *Printer) labelType(ctx context.Context) byte {
+	if r := p.roll(ctx); r != nil && r.LabelType != 0 {
+		return byte(r.LabelType)
+	}
+	return labelWithGaps
 }
 
 // runJob reports whether any image data was sent. Until then nothing can print.

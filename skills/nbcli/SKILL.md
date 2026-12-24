@@ -58,8 +58,9 @@ nbcli print --text "..." --copies 2
   same output has the `dpi`, to turn mm into dots: mm / 25.4 * dpi. Add `--dither`
   only for photos.
 - The design of an image is up to you. What the printer can do:
-  - No margin is added, so an image can print to the label's edges. A label may
-    sit slightly off, so do not put text or codes right at the edge.
+  - No margin is added, so an image can print to the label's edges. The
+    position seems accurate to about 2 dots (0.2 mm), so do not put text or codes
+    right at the edge.
   - Labels wider than the print head (48.8 mm) stay white at the sides, about
     1.2 mm in total on a 50 mm label. `width_dots` already leaves that out.
   - Dots are black or white. Without `--dither`, anything darker than mid-grey

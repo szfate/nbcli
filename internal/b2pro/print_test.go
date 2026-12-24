@@ -63,9 +63,30 @@ func TestPrint(t *testing.T) {
 	if got := sim.Labels[0]; got.W != b.W || got.H != b.H || !bytes.Equal(got.Bits, b.Bits) {
 		t.Error("the printed image differs from the one sent")
 	}
-	want := []byte{0x21, 0x23, 0x01, 0xA3, 0x13, 0xE3, 0xA3, 0xA3, 0xA3, 0xF3}
+	want := []byte{0x21, 0x1A, 0x23, 0x01, 0xA3, 0x13, 0xE3, 0xA3, 0xA3, 0xA3, 0xF3}
 	if !bytes.Equal(sim.Commands, want) {
 		t.Errorf("commands = %x, want %x", sim.Commands, want)
+	}
+}
+
+func TestLabelTypeComesFromTheRoll(t *testing.T) {
+	tag := func(labelType byte) []byte { // UID, barcode, serial, limit, used, type, capacity
+		return []byte{1, 2, 3, 4, 5, 6, 7, 8, 1, '0', 1, 'P', 2, 0xF4, 0, 2, labelType, 2, 0x76}
+	}
+	for name, c := range map[string]struct {
+		roll []byte
+		want byte
+	}{
+		"with gaps":   {tag(1), 1},
+		"transparent": {tag(5), 5},
+		"not given":   {tag(0), 1},
+		"no tag":      {nil, 1},
+	} {
+		sim := &simprinter.Printer{Roll: c.roll}
+		_, err := open(t, sim).Print(context.Background(), b2pro.Job{Pages: pages(1), Copies: 1, Density: 3})
+		if err != nil || sim.LabelType != c.want {
+			t.Errorf("%s: sent type %d, want %d, err = %v", name, sim.LabelType, c.want, err)
+		}
 	}
 }
 
