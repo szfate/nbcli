@@ -42,6 +42,11 @@ jobs:
           for target in $TARGETS; do
             bash .github/package.sh "$VERSION" "${target%/*}" "${target#*/}"
           done
+      - name: Install the Debian package
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y ./dist/nbcli_*_amd64.deb
+          nbcli help
       - uses: actions/upload-artifact@v7
         if: matrix.targets != ''
         with:
@@ -70,5 +75,5 @@ jobs:
           git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
           git for-each-ref --format='%(contents)' "refs/tags/$TAG" > notes.md
           cd dist
-          sha256sum nbcli-* > checksums.txt
-          gh release create "$TAG" --draft --verify-tag --title "nbcli $TAG" --notes-file ../notes.md nbcli-* checksums.txt
+          sha256sum nbcli* > checksums.txt
+          gh release create "$TAG" --draft --verify-tag --title "nbcli $TAG" --notes-file ../notes.md nbcli* checksums.txt

@@ -1,0 +1,29 @@
+# Linux packages. package.sh sets PKG_VERSION, PKG_ARCH and PKG_DIR.
+name: nbcli
+version: ${PKG_VERSION}
+arch: ${PKG_ARCH}
+maintainer: szfate <szfate@users.noreply.github.com>
+description: Print labels on a NIIMBOT B2 Pro label printer
+homepage: https://github.com/szfate/nbcli
+license: MIT
+section: utils
+recommends:
+  - bluez
+contents:
+  - src: ${PKG_DIR}/nbcli
+    dst: /usr/bin/nbcli
+    expand: true
+    file_info:
+      mode: 0755
+  - src: ${PKG_DIR}/README.md
+    dst: /usr/share/doc/nbcli/README.md
+    expand: true
+  - src: ${PKG_DIR}/LICENSE
+    dst: /usr/share/doc/nbcli/copyright
+    expand: true
+  - src: ${PKG_DIR}/THIRD_PARTY_NOTICES.txt
+    dst: /usr/share/doc/nbcli/THIRD_PARTY_NOTICES.txt
+    expand: true
+  - src: ${PKG_DIR}/skills/nbcli/SKILL.md
+    dst: /usr/share/nbcli/skills/nbcli/SKILL.md
+    expand: true

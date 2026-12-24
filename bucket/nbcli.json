@@ -1,0 +1,14 @@
+{
+    "version": "0.1.2",
+    "description": "Print labels on a NIIMBOT B2 Pro label printer",
+    "homepage": "https://github.com/szfate/nbcli",
+    "license": "MIT",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/szfate/nbcli/releases/download/v0.1.2/nbcli-v0.1.2-windows-amd64.zip",
+            "hash": "61f265770956992ac93169e562fc641bb273be4cd998f1e4804b0a5cb4a97992",
+            "extract_dir": "nbcli-v0.1.2-windows-amd64"
+        }
+    },
+    "bin": "nbcli.exe"
+}

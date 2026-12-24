@@ -8,16 +8,39 @@ It works with one label printer, the B2 Pro, over USB or Bluetooth. See
 
 ## Setup
 
-Download the archive for your system from the
-[releases](https://github.com/szfate/nbcli/releases), unpack it and put `nbcli` in a
-folder that is on your PATH. Or, with Go 1.25 or newer:
+On macOS, with [Homebrew](https://brew.sh):
+
+```
+brew tap szfate/nbcli https://github.com/szfate/nbcli
+brew install szfate/nbcli/nbcli
+```
+
+On Windows, with [Scoop](https://scoop.sh):
+
+```
+scoop bucket add nbcli https://github.com/szfate/nbcli
+scoop install nbcli/nbcli
+```
+
+On Linux, download the `.deb` or `.rpm` for your processor from the
+[releases](https://github.com/szfate/nbcli/releases) and install it. To update,
+install the newer file the same way:
+
+```
+sudo apt install ./nbcli_*.deb
+sudo dnf install ./nbcli-*.rpm
+```
+
+With Go 1.25 or newer, on any system:
 
 ```
 go install github.com/szfate/nbcli@latest
 ```
 
-The downloads are not signed, so Windows and macOS may warn about them. On macOS,
-`xattr -d com.apple.quarantine nbcli` lets it run.
+Or download the archive for your system from the releases, unpack it and put
+`nbcli` in a folder that is on your PATH. The downloads are not signed, so Windows
+and macOS may warn about them. On macOS, `xattr -d com.apple.quarantine nbcli` lets
+it run.
 
 Then find your printer and save it as the default:
 
