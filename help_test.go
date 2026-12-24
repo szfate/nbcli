@@ -3,12 +3,18 @@ package main
 import (
 	"flag"
 	"fmt"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
+	"github.com/szfate/nbcli/internal/b2pro"
+	"github.com/szfate/nbcli/internal/ble"
+	"github.com/szfate/nbcli/internal/classic"
+	"github.com/szfate/nbcli/internal/config"
 	"github.com/szfate/nbcli/internal/label"
+	"github.com/szfate/nbcli/internal/usb"
 )
 
 func TestStockSizesInDots(t *testing.T) {
@@ -73,6 +79,27 @@ func TestHelpFitsTerminal(t *testing.T) {
 		for line := range strings.Lines(text) {
 			if n := utf8.RuneCountInString(strings.TrimRight(line, "\n")); n > 82 {
 				t.Errorf("%d characters: %s", n, line)
+			}
+		}
+	}
+}
+
+func TestHelpCoversEveryField(t *testing.T) {
+	for cmd, values := range map[string][]any{
+		"scan":    {usb.Port{}, classic.Device{}, ble.Device{}},
+		"labels":  {loadedLabels{}},
+		"status":  {b2pro.Status{}, b2pro.Label{}, b2pro.Roll{}},
+		"config":  {config.Config{}},
+		"preview": {previewFile{}},
+		"print":   {b2pro.Result{}},
+	} {
+		_, output, _ := strings.Cut(commandHelp[cmd], "\nOutput")
+		for _, v := range values {
+			for _, f := range reflect.VisibleFields(reflect.TypeOf(v)) {
+				name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+				if name != "" && !regexp.MustCompile(`\b`+name+`\b`).MatchString(output) {
+					t.Errorf("help %s does not explain %s", cmd, name)
+				}
 			}
 		}
 	}

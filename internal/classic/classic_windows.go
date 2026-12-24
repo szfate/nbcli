@@ -1,6 +1,7 @@
 package classic
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -86,8 +87,8 @@ type conn struct {
 	close  func() error
 }
 
-// Connect opens a connection to a paired printer.
-func Connect(d Device) (b2pro.Transport, error) {
+// Connect opens a connection to a paired printer. It gives up when ctx ends.
+func Connect(ctx context.Context, d Device) (b2pro.Transport, error) {
 	if err := startWinsock(); err != nil {
 		return nil, fmt.Errorf("start Windows networking: %w", err)
 	}
@@ -95,11 +96,19 @@ func Connect(d Device) (b2pro.Transport, error) {
 	if err != nil {
 		return nil, fmt.Errorf("cannot use Bluetooth: %w", err)
 	}
-	if err := windows.Connect(s, &windows.SockaddrBth{BtAddr: d.addr, Port: channel}); err != nil {
-		_ = windows.Closesocket(s)
+	closeSocket := sync.OnceValue(func() error { return windows.Closesocket(s) })
+	// Closing the socket makes a waiting connect return.
+	stop := context.AfterFunc(ctx, func() { _ = closeSocket() })
+	err = windows.Connect(s, &windows.SockaddrBth{BtAddr: d.addr, Port: channel})
+	if !stop() {
+		_ = closeSocket()
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		_ = closeSocket()
 		return nil, fmt.Errorf("connect to %s (check that it is on, in range and not in use by its own app): %w", d.Name, err)
 	}
-	c := &conn{socket: s, close: sync.OnceValue(func() error { return windows.Closesocket(s) })}
+	c := &conn{socket: s, close: closeSocket}
 	c.up.Store(true)
 	return c, nil
 }

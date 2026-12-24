@@ -51,8 +51,11 @@ nbcli config --printer "B2 Pro-XXXXXXXXXX"
 
 With a USB cable, use `--printer usb` instead of the name.
 
-Over Bluetooth, `nbcli` only connects to the printer you name, never to
-whichever is nearest.
+Without a saved printer, `nbcli` uses the one on USB or paired with Windows. If there
+are several, it uses the only one that is on, or asks you to choose. Saving one is
+faster, since `nbcli` then does not have to try them all. `nbcli config --timeout 5`
+limits the wait for each to 5 seconds, also in `nbcli labels`. Other printers in range
+are never used unless you name them.
 Close the printer's own app first: the printer accepts one connection at a time.
 
 ## Use

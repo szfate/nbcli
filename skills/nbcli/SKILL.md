@@ -11,7 +11,7 @@ are JSON on stdout; errors are text on stderr with exit code 1.
 ## Which printer
 
 There may be several printers with different labels. Without `--printer`, the
-saved one is used. If the user asks for a label size or names a printer:
+saved one is used, or else the only one of theirs that is on. If the user asks for a label size or names a printer:
 
 1. `nbcli labels` lists the `size` in each of their printers, the matching image
    size in dots, `labels_left`, and any `problem`. It can take a few seconds per printer.
@@ -79,6 +79,8 @@ Prefer one job with several labels to several jobs. A job is at most 100 labels.
 
 - "printing was interrupted": labels may already have come out. Never print
   again by yourself. Tell the user how many were confirmed and ask them to check.
+- "several of your printers are on": run `nbcli labels` and pick one as described
+  under "Which printer".
 - "no printer chosen": run `nbcli scan` and ask the user which printer is
   theirs, even if only one is listed: others in range may be someone else's. Then
   save it with `nbcli config --printer NAME`.

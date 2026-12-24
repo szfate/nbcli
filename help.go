@@ -32,7 +32,12 @@ Output:
 `
 
 const printerOptions = `  --printer NAME   the printer to use: a name or address from "nbcli scan", or
-                   "usb" for the one on a USB cable; default: the saved printer
+                   "usb" for the one on a USB cable; default: the saved printer,
+                   or else the only one that is on, of those on USB or paired
+                   with this computer (Windows only)
+  --timeout SEC    if several printers have to be tried to find that one, the
+                   longest to wait for each to answer; default: the saved
+                   timeout, or else no fixed limit
   --debug          log the traffic with the printer to stderr
 `
 
@@ -79,11 +84,13 @@ Usage:
   nbcli scan
 
 Output:
-  usb         printers on a USB cable
-  paired      printers paired with this computer (Windows only), even if they are
-              switched off
-  bluetooth   printers in Bluetooth range; rssi is the signal strength, and a
-              value closer to 0 is stronger
+  usb               printers on a USB cable: port and serial number
+  paired            printers paired with this computer (Windows only), even if
+                    they are switched off: name and address
+  bluetooth         printers in Bluetooth range: name, address and rssi, the
+                    signal strength, where a value closer to 0 is stronger
+  usb_error         why USB could not be searched, if so
+  bluetooth_error   why Bluetooth could not be searched, if so
 
 A printer that is on can be missed, so scan again if yours is not listed. Others
 in range may belong to someone else.
@@ -92,13 +99,16 @@ in range may belong to someone else.
 	"labels": `Show which labels are loaded in each of your printers, to pick the right one.
 
 Usage:
-  nbcli labels [PRINTER...] [--debug]
+  nbcli labels [PRINTER...] [OPTIONS]
 
 This connects to each printer that is on USB, paired with this computer (Windows
 only) or saved as the default, and to any PRINTER you name. Others in range are
 left alone. A printer that is switched off can take several seconds.
 
 Options:
+  --timeout SEC    the longest to wait for each printer to answer, up to 300; 0 is
+                   no fixed limit; default: the saved timeout, or else 0. If it is
+                   too short, a printer that is on can be missed
   --debug          log the traffic with the printers to stderr
 
 Output, for each printer:
@@ -152,13 +162,30 @@ Usage:
 Options:
 ` + printerOptions + `
 Output:
-  battery_percent, lid_closed, paper_loaded
-  model, serial, firmware, hardware
-  dpi      print resolution in dots per inch
-  label    size of the loaded labels and the gap between them, in mm
-  roll     from the chip in the roll: labels used, and capacity when new
+  model             the printer's model
+  serial            its serial number
+  firmware          its software version
+  hardware          its hardware version
+  dpi               print resolution in dots per inch
+  battery_percent   battery charge
+  lid_closed        whether the lid is closed
+  paper_loaded      whether labels are loaded
+  label             the loaded labels, in mm:
+    width_mm          width across the print head
+    height_mm         height
+    gap_mm            gap between labels
+  roll              from the chip in the roll:
+    barcode           product code of the roll
+    serial            serial number of the roll
+    label_type        kind of labels: 1 is with gaps, 2 black marks, 3 continuous,
+                      4 perforated, 5 transparent
+    used              labels printed from the roll, as counted by the printer
+    capacity          labels on a new roll
+    limit             a second total on the chip, seen to be 20% above capacity,
+                      probably to allow for misprints; nbcli does not use it
 
-label and roll are missing if the roll has no chip that the printer can read.
+label and roll are missing if the roll has no chip that the printer can read. For
+the labels left, take used from capacity, or run "nbcli labels".
 
 Examples:
   nbcli status
@@ -175,15 +202,20 @@ Options:
                    "usb"
   --size WxH       label size in mm for rolls whose size cannot be read
   --density 1-5    default darkness
+  --timeout SEC    the longest to wait for each printer to answer when several are
+                   tried, up to 300; 0 is no fixed limit
 
 Output:
-  The path of the file and the saved values. To keep the file elsewhere, set the
-  environment variable NBCLI_CONFIG to its full path.
+  path      where the settings are saved. To keep the file elsewhere, set the
+            environment variable NBCLI_CONFIG to its full path
+  printer, size, density, timeout
+            the saved values; those not set are left out
 
 Examples:
   nbcli config
   nbcli config --printer "B2 Pro-XXXXXXXXXX"
   nbcli config --size 50x30 --density 4
+  nbcli config --timeout 5
 `,
 
 	"preview": `Save an image of exactly what "nbcli print" would print. Uses no labels.
@@ -200,7 +232,8 @@ The printer is only contacted to read the label size, so not if --size is given.
 Output:
   size      label size used, in mm
   warning   set if the size may be wrong
-  labels    for each label: file, size in dots, and whether it is blank
+  labels    for each label: file, width_dots, height_dots, and blank, which is
+            true if nothing would be printed on it
 
 Examples:
   nbcli preview --text "Shelf 4" -o preview.png

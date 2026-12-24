@@ -9,10 +9,12 @@ import (
 	"errors"
 	"image"
 	"image/png"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/image/bmp"
 
@@ -30,6 +32,15 @@ func setup(t *testing.T, sim *simprinter.Printer) {
 	t.Helper()
 	t.Setenv("NBCLI_CONFIG", filepath.Join(t.TempDir(), "sub", "config.json"))
 	fakeFind(t, func() (b2pro.Transport, error) { return sim, nil })
+	fakeMine(t)
+}
+
+// fakeMine sets which printers are on USB or paired with this computer.
+func fakeMine(t *testing.T, names ...string) {
+	t.Helper()
+	old := myPrinters
+	t.Cleanup(func() { myPrinters = old })
+	myPrinters = func() ([]string, error) { return names, nil }
 }
 
 func fakeFind(t *testing.T, dial func() (b2pro.Transport, error)) {
@@ -203,6 +214,7 @@ func TestUsageErrors(t *testing.T) {
 		"unexpected":        {"status", "a.png"},
 		"only apply to":     {"print", "--text", "x", "--size", "50x30", "--rotate", "90"},
 		"density must":      {"config", "--density", "9"},
+		"timeout must":      {"config", "--timeout", "301"},
 	} {
 		if _, err := cli("", args...); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%v: err = %v, want %q", args, err, want)
@@ -444,6 +456,119 @@ func TestLabelsListsEachPrinterOnce(t *testing.T) {
 	t.Setenv("NBCLI_CONFIG", filepath.Join(t.TempDir(), "none.json"))
 	if _, err := cli("", "labels"); err == nil || !strings.Contains(err.Error(), "no printers to check") {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func TestPrinterIsPicked(t *testing.T) {
+	for name, c := range map[string]struct {
+		mine    []string
+		on      map[string]string // name to serial number
+		saved   string
+		want    string // the printer that prints
+		wantErr string
+	}{
+		"only one":              {[]string{"a"}, map[string]string{"a": "A"}, "", "a", ""},
+		"two, one on":           {[]string{"a", "b"}, map[string]string{"b": "B"}, "", "b", ""},
+		"two, both on":          {[]string{"a", "b"}, map[string]string{"a": "A", "b": "B"}, "", "", "several of your printers are on (a, b)"},
+		"two, both off":         {[]string{"a", "b"}, nil, "", "", "none of your printers answered"},
+		"one, reached two ways": {[]string{"usb", "a"}, map[string]string{"usb": "A", "a": "A"}, "", "usb", ""},
+		"saved is off":          {[]string{"a", "b"}, map[string]string{"b": "B"}, "a", "", "it is off"},
+		"none":                  {nil, map[string]string{"stranger": "S"}, "", "", "no printer chosen"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setup(t, nil)
+			fakeMine(t, c.mine...)
+			sims := map[string]*simprinter.Printer{}
+			for name, serial := range c.on {
+				sims[name] = &simprinter.Printer{Serial: serial, Paper: paper(30, 20)}
+			}
+			find = func(_ context.Context, name string) (func() (b2pro.Transport, error), error) {
+				return func() (b2pro.Transport, error) {
+					if sims[name] == nil {
+						return nil, errors.New("it is off")
+					}
+					return sims[name], nil
+				}, nil
+			}
+			if c.saved != "" {
+				if _, err := cli("", "config", "--printer", c.saved); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := cli("", "print", "--text", "x")
+			if c.wantErr == "" && err != nil || c.wantErr != "" && (err == nil || !strings.Contains(err.Error(), c.wantErr)) {
+				t.Errorf("err = %v, want %q", err, c.wantErr)
+			}
+			for name, sim := range sims {
+				if printed := len(sim.Labels) == 1; printed != (name == c.want) {
+					t.Errorf("%s printed %d labels", name, len(sim.Labels))
+				}
+			}
+		})
+	}
+}
+
+type closeSignal struct {
+	*simprinter.Printer
+	closed chan struct{}
+}
+
+func (c closeSignal) Close() error { c.closed <- struct{}{}; return nil }
+
+func TestTimeoutPerPrinter(t *testing.T) {
+	setup(t, nil)
+	fakeMine(t, "hangs", "on")
+	release, closed := make(chan struct{}), make(chan struct{})
+	find = func(_ context.Context, name string) (func() (b2pro.Transport, error), error) {
+		return func() (b2pro.Transport, error) {
+			if name == "hangs" {
+				<-release
+				return closeSignal{&simprinter.Printer{}, closed}, nil
+			}
+			return &simprinter.Printer{Paper: paper(30, 20)}, nil
+		}, nil
+	}
+	if _, err := cli("", "config", "--timeout", "1"); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	out, err := cli("", "labels")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d < time.Second || d > 3*time.Second {
+		t.Errorf("took %v", d)
+	}
+	var got []loadedLabels
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Problem != "no answer within 1s" || got[1].Size != "30x20" {
+		t.Errorf("got %s", out)
+	}
+	if _, err := cli("", "print", "--text", "x"); err != nil {
+		t.Errorf("print with one printer on: %v", err)
+	}
+	close(release)
+	for range 2 { // Connections that came too late, for labels and print, are not left open.
+		select {
+		case <-closed:
+		case <-time.After(3 * time.Second):
+			t.Fatal("late connection left open")
+		}
+	}
+}
+
+func TestTimeoutEndsWhenConnected(t *testing.T) {
+	setup(t, &simprinter.Printer{})
+	o := options{printer: "B2 Pro-TEST", limit: 50 * time.Millisecond}
+	err := withPrinter(context.Background(), o, io.Discard, func(p *b2pro.Printer) error {
+		time.Sleep(100 * time.Millisecond)
+		_, err := p.Status(context.Background())
+		return err
+	})
+	if err != nil {
+		t.Error(err)
 	}
 }
 

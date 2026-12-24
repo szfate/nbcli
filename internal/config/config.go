@@ -15,6 +15,7 @@ type Config struct {
 	Printer string `json:"printer,omitempty"`
 	Size    string `json:"size,omitempty"`
 	Density int    `json:"density,omitempty"`
+	Timeout int    `json:"timeout,omitempty"` // seconds
 }
 
 // Path returns the config file location. NBCLI_CONFIG overrides it.

@@ -33,7 +33,8 @@ import (
 	"github.com/szfate/nbcli/internal/usb"
 )
 
-// find locates the named printer and returns a function that connects to it.
+// find locates the named printer and returns a function that connects to it. Both
+// may give up when ctx ends.
 // Tests replace it.
 var find = func(ctx context.Context, name string) (func() (b2pro.Transport, error), error) {
 	if strings.EqualFold(name, "usb") {
@@ -56,7 +57,7 @@ var find = func(ctx context.Context, name string) (func() (b2pro.Transport, erro
 		return nil, err
 	}
 	if ok {
-		return func() (b2pro.Transport, error) { return classic.Connect(paired) }, nil
+		return func() (b2pro.Transport, error) { return classic.Connect(ctx, paired) }, nil
 	}
 	d, err := ble.Find(ctx, name)
 	if err != nil {
@@ -74,6 +75,8 @@ var find = func(ctx context.Context, name string) (func() (b2pro.Transport, erro
 // Bluetooth links can drop, mostly soon after connecting, so commands that have
 // not begun printing are retried.
 const maxAttempts = 3
+
+const maxTimeout = 300 // seconds
 
 // myPrinters lists printers that belong to this computer: those on USB and those
 // paired with it. Others in range may be someone else's. Tests replace it.
@@ -105,7 +108,9 @@ func main() {
 type options struct {
 	printer, size, text, qr, font, out string
 	density, copies, rotate            int
-	attempts                           int // to reach the printer; 0 means maxAttempts
+	attempts                           int           // to reach the printer; 0 means maxAttempts
+	timeout                            int           // seconds to reach each of several printers; 0 means no limit
+	limit                              time.Duration // to reach this printer; 0 means none
 	dither, debug, lines               bool
 }
 
@@ -140,6 +145,12 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	if !set["timeout"] {
+		o.timeout = cfg.Timeout
+	}
+	if o.timeout < 0 || o.timeout > maxTimeout {
+		return fmt.Errorf("timeout must be between 0 and %d seconds, where 0 means no limit", maxTimeout)
+	}
 
 	switch cmd {
 	case "scan":
@@ -198,6 +209,7 @@ func newFlags(cmd string, o *options) (fs *flag.FlagSet, maxInputs int) {
 	}
 	printerFlags := func() {
 		fs.StringVar(&o.printer, "printer", "", "")
+		fs.IntVar(&o.timeout, "timeout", 0, "")
 		fs.BoolVar(&o.debug, "debug", false, "")
 	}
 	switch cmd {
@@ -205,12 +217,14 @@ func newFlags(cmd string, o *options) (fs *flag.FlagSet, maxInputs int) {
 	case "status":
 		printerFlags()
 	case "labels":
+		fs.IntVar(&o.timeout, "timeout", 0, "")
 		fs.BoolVar(&o.debug, "debug", false, "")
 		maxInputs = math.MaxInt
 	case "config":
 		fs.StringVar(&o.printer, "printer", "", "")
 		fs.StringVar(&o.size, "size", "", "")
 		fs.IntVar(&o.density, "density", 0, "")
+		fs.IntVar(&o.timeout, "timeout", 0, "")
 	case "preview":
 		labelFlags()
 		printerFlags()
@@ -278,8 +292,34 @@ func runLabels(ctx context.Context, named []string, saved string, o options, std
 	if len(names) == 0 {
 		return errors.New("no printers to check: run nbcli scan, then name yours, for example nbcli labels NAME")
 	}
-	o.attempts = 2 // A printer that is off should not hold up the others for long.
+	replies, err := ask(ctx, names, o, stderr)
+	if err != nil {
+		return err
+	}
 	out := []loadedLabels{}
+	for _, r := range replies {
+		if r.err != nil {
+			out = append(out, loadedLabels{Printer: r.name, Problem: r.err.Error()})
+			continue
+		}
+		out = append(out, describe(r.name, r.status))
+	}
+	return writeJSON(stdout, out)
+}
+
+// reply is a printer's status, or the reason it could not be read.
+type reply struct {
+	name   string
+	status b2pro.Status
+	err    error
+}
+
+// ask reads the status of each named printer in turn. A printer that can be
+// reached in several ways is included once.
+func ask(ctx context.Context, names []string, o options, stderr io.Writer) ([]reply, error) {
+	// A printer that is off should not hold up the others for long.
+	o.attempts, o.limit = 2, time.Duration(o.timeout)*time.Second
+	var out []reply
 	tried, seen := map[string]bool{}, map[string]bool{}
 	for _, name := range names {
 		if key := strings.ToLower(name); tried[key] {
@@ -294,19 +334,53 @@ func runLabels(ctx context.Context, named []string, saved string, o options, std
 			return err
 		})
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return nil, ctx.Err()
 		}
-		if err != nil {
-			out = append(out, loadedLabels{Printer: name, Problem: err.Error()})
-			continue
+		if err == nil && s.Serial != "" {
+			if seen[s.Serial] {
+				continue // The same printer, reached another way.
+			}
+			seen[s.Serial] = true
 		}
-		if s.Serial != "" && seen[s.Serial] {
-			continue // The same printer, reached another way.
-		}
-		seen[s.Serial] = true
-		out = append(out, describe(name, s))
+		out = append(out, reply{name, s, err})
 	}
-	return writeJSON(stdout, out)
+	return out, nil
+}
+
+// choosePrinter picks the printer when none was named or saved: the only one of
+// the user's own, or the only one of them that answers. Others in range are never
+// considered, as they may be someone else's.
+func choosePrinter(ctx context.Context, o options, stderr io.Writer) (string, error) {
+	names, err := myPrinters()
+	if err != nil {
+		fmt.Fprintln(stderr, "warning:", err)
+	}
+	if len(names) == 0 {
+		return "", errors.New("no printer chosen: run nbcli scan, then save yours with nbcli config --printer NAME")
+	}
+	if len(names) > 1 {
+		replies, err := ask(ctx, names, o, stderr)
+		if err != nil {
+			return "", err
+		}
+		names = nil
+		var failures []error
+		for _, r := range replies {
+			if r.err != nil {
+				failures = append(failures, fmt.Errorf("%s: %w", r.name, r.err))
+				continue
+			}
+			names = append(names, r.name)
+		}
+		if len(names) == 0 {
+			return "", fmt.Errorf("none of your printers answered:\n%w", errors.Join(failures...))
+		}
+		if len(names) > 1 {
+			return "", fmt.Errorf("several of your printers are on (%s): choose one with --printer NAME, or save it with nbcli config --printer NAME", strings.Join(names, ", "))
+		}
+	}
+	fmt.Fprintln(stderr, "using printer", names[0])
+	return names[0], nil
 }
 
 func describe(name string, s b2pro.Status) loadedLabels {
@@ -358,6 +432,9 @@ func runConfig(cfg config.Config, o options, set map[string]bool, stdout io.Writ
 			return fmt.Errorf("density must be between %d and %d", b2pro.MinDensity, b2pro.MaxDensity)
 		}
 		cfg.Density = o.density
+	}
+	if set["timeout"] {
+		cfg.Timeout = o.timeout
 	}
 	if len(set) > 0 {
 		if err := cfg.Save(); err != nil {
@@ -519,7 +596,7 @@ func runPreview(ctx context.Context, contents []label.Content, o options, saved 
 		return err
 	}
 	var loaded *b2pro.Label
-	if o.size == "" && o.printer != "" {
+	if o.size == "" {
 		err := withPrinter(ctx, o, stderr, func(p *b2pro.Printer) (err error) {
 			loaded, err = p.Label(ctx)
 			return err
@@ -612,12 +689,16 @@ type inputError struct{ error }
 
 func (e inputError) Unwrap() error { return e.error }
 
-// withPrinter connects to the chosen printer and runs use. It starts over if the
-// link fails, unless a print job had begun: repeating that could print
-// duplicates.
+// withPrinter connects to the chosen printer, or picks one, and runs use. It
+// starts over if the link fails, unless a print job had begun: repeating that
+// could print duplicates. Any o.limit ends once the printer has answered.
 func withPrinter(ctx context.Context, o options, stderr io.Writer, use func(*b2pro.Printer) error) error {
 	if o.printer == "" {
-		return errors.New("no printer chosen: run nbcli scan, then save yours with nbcli config --printer NAME")
+		name, err := choosePrinter(ctx, o, stderr)
+		if err != nil {
+			return err
+		}
+		o.printer = name
 	}
 	log := func(string) {}
 	if o.debug {
@@ -628,15 +709,31 @@ func withPrinter(ctx context.Context, o options, stderr io.Writer, use func(*b2p
 	if attempts == 0 {
 		attempts = maxAttempts
 	}
-	dial, err := find(ctx, o.printer)
+	reach := ctx
+	if o.limit > 0 {
+		var cancel context.CancelFunc
+		reach, cancel = context.WithTimeout(ctx, o.limit)
+		defer cancel()
+	}
+	tooSlow := func(err error) bool {
+		return errors.Is(err, context.DeadlineExceeded) && reach.Err() != nil && ctx.Err() == nil
+	}
+	errTooSlow := fmt.Errorf("no answer within %v", o.limit)
+	dial, err := find(reach, o.printer)
+	if tooSlow(err) {
+		return errTooSlow
+	}
 	if err != nil {
 		return err
 	}
 	log("found " + o.printer)
 	for attempt := 1; ; attempt++ {
-		err := try(ctx, dial, log, use)
+		err := try(reach, dial, log, use)
 		if err == nil {
 			return nil
+		}
+		if tooSlow(err) {
+			return errTooSlow
 		}
 		log(fmt.Sprintf("attempt %d failed: %v", attempt, err))
 		if attempt == attempts || !retryable(err) {
@@ -650,17 +747,46 @@ func withPrinter(ctx context.Context, o options, stderr io.Writer, use func(*b2p
 	}
 }
 
-func try(ctx context.Context, dial func() (b2pro.Transport, error), log func(string), use func(*b2pro.Printer) error) error {
-	t, err := dial()
+// try connects once and runs use. It gives up on connecting when reach ends.
+func try(reach context.Context, dial func() (b2pro.Transport, error), log func(string), use func(*b2pro.Printer) error) error {
+	t, err := dialWithin(reach, dial)
 	if err != nil {
 		return err
 	}
 	defer t.Close()
-	p, err := b2pro.Open(ctx, t, log)
+	p, err := b2pro.Open(reach, t, log)
 	if err != nil {
 		return err
 	}
 	return use(p)
+}
+
+// dialWithin runs dial, but stops waiting for it when ctx ends. A connection that
+// is made after that is closed.
+func dialWithin(ctx context.Context, dial func() (b2pro.Transport, error)) (b2pro.Transport, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	type result struct {
+		t   b2pro.Transport
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		t, err := dial()
+		done <- result{t, err}
+	}()
+	select {
+	case r := <-done:
+		return r.t, r.err
+	case <-ctx.Done():
+		go func() {
+			if r := <-done; r.err == nil {
+				r.t.Close()
+			}
+		}()
+		return nil, ctx.Err()
+	}
 }
 
 func retryable(err error) bool {

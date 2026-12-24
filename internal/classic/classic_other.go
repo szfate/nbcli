@@ -3,6 +3,7 @@
 package classic
 
 import (
+	"context"
 	"errors"
 
 	"github.com/szfate/nbcli/internal/b2pro"
@@ -12,6 +13,6 @@ import (
 func Paired() ([]Device, error) { return []Device{}, nil }
 
 // Connect is not available on this system.
-func Connect(Device) (b2pro.Transport, error) {
+func Connect(context.Context, Device) (b2pro.Transport, error) {
 	return nil, errors.New("connecting over Bluetooth Classic is only supported on Windows")
 }
