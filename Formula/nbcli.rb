@@ -2,18 +2,18 @@
 class Nbcli < Formula
   desc "Print labels on a NIIMBOT B2 Pro label printer"
   homepage "https://github.com/szfate/nbcli"
-  version "0.1.5"
+  version "0.1.6"
   license "MIT"
 
   depends_on :macos
 
   on_arm do
-    url "https://github.com/szfate/nbcli/releases/download/v0.1.5/nbcli-v0.1.5-macos-arm64.tar.gz"
-    sha256 "5a3a5a4198d754f5c0f54a90f99e1dc5ee76f9869481fa04e9da9a5ec3dc38dc"
+    url "https://github.com/szfate/nbcli/releases/download/v0.1.6/nbcli-v0.1.6-macos-arm64.tar.gz"
+    sha256 "9ca6c24d0ba91d34f42bea63e1fff18bbedcedf005a310d0a78e88456a89cc30"
   end
   on_intel do
-    url "https://github.com/szfate/nbcli/releases/download/v0.1.5/nbcli-v0.1.5-macos-amd64.tar.gz"
-    sha256 "a84a8d945bb17fdf68f56a2cac13f7b158e996e70331cc55e33b99cb1019b50e"
+    url "https://github.com/szfate/nbcli/releases/download/v0.1.6/nbcli-v0.1.6-macos-amd64.tar.gz"
+    sha256 "77773aa38d341fa557857067195029dd1b826965166259ec4f18d4157522264c"
   end
 
   def install
