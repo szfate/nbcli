@@ -70,6 +70,25 @@ func TestHelpCoversEveryOption(t *testing.T) {
 	}
 }
 
+func TestGuide(t *testing.T) {
+	setup(t, nil)
+	out, err := cli("", "guide")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(out, "# Printing labels with nbcli\n") {
+		t.Errorf("guide starts with %.60q", out)
+	}
+	if !strings.HasSuffix(skill, out) {
+		t.Error("guide is not the end of the skill")
+	}
+	for _, m := range regexp.MustCompile("`nbcli ([a-z]+)").FindAllStringSubmatch(out, -1) {
+		if m[1] != "help" && commandHelp[m[1]] == "" {
+			t.Errorf("guide names unknown command %q", m[1])
+		}
+	}
+}
+
 func TestHelpFitsTerminal(t *testing.T) {
 	texts := []string{overview}
 	for _, text := range commandHelp {

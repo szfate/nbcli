@@ -1,9 +1,21 @@
 package main
 
 import (
+	_ "embed"
 	"fmt"
 	"io"
+	"strings"
 )
+
+//go:embed skills/nbcli/SKILL.md
+var skill string
+
+// guide returns the agent skill without its header, which is only for the
+// programs that load skills.
+func guide() string {
+	_, text, _ := strings.Cut(skill, "\n---\n")
+	return strings.TrimLeft(text, "\n")
+}
 
 const overview = `nbcli prints labels over USB or Bluetooth.
 The NIIMBOT B2 Pro is the only supported printer. Others are refused.
@@ -18,10 +30,12 @@ Commands:
   config     show or save the default printer, label size and density
   preview    save an image of exactly what would be printed
   print      print labels
+  guide      show how to use these commands together, written for AI agents
   version    show the version of nbcli
   help       show this page, or the details of one command
 
 Run "nbcli help COMMAND" for its options, output and examples.
+AI agents: run "nbcli guide" before you print.
 
 Getting started:
   nbcli scan                                  find your printer's name
@@ -46,12 +60,11 @@ const labelOptions = `INPUT is a PNG, JPEG, GIF, BMP or WebP file, or "-" to rea
 stdin.
 Each input becomes one label. Instead of inputs, use --text, --qr or both.
 
-Content:
+Content, for simple labels. For any other font or layout, draw an image:
   --text TEXT      text, made as large as fits; line breaks are kept
   --lines          make each line of the text its own label; empty lines are
                    skipped, and any --qr is repeated on every label
   --qr TEXT        QR code, placed beside or above any text
-  --font FILE      TrueType or OpenType font for text; default: Go Bold
 
 Images:
   Images are scaled to fit the label. One that already has the label's exact size
@@ -162,6 +175,14 @@ The labels in a group touch, with no gap between them, so the whole group is:
 Examples:
   nbcli labels
   nbcli labels "B2 Pro-XXXXXXXXXX"
+`,
+
+	"guide": `Show a short manual for AI agents, as Markdown: how to choose a printer, check the
+labels, preview and then print. It is the text of the nbcli agent skill, for this
+version of nbcli.
+
+Usage:
+  nbcli guide
 `,
 
 	"version": `Show the version of nbcli, as text: "nbcli 1.2.3".

@@ -73,9 +73,8 @@ type Content struct {
 	Dither bool // approximate greys in Image with dot patterns
 	Text   string
 	QR     string
-	Color  bool   // print in black and red, for labels that can
-	Red    bool   // print Text in red; needs Color
-	Font   []byte // TrueType or OpenType data; empty selects the built-in font
+	Color  bool // print in black and red, for labels that can
+	Red    bool // print Text in red; needs Color
 }
 
 // Render draws the content to fill a label.
@@ -119,7 +118,7 @@ func Render(size Size, c Content) (*b2pro.Bitmap, error) {
 		if c.Color && c.Red {
 			ink = image.NewUniform(red)
 		}
-		if err := drawText(canvas, area, text, c.Font, ink); err != nil {
+		if err := drawText(canvas, area, text, ink); err != nil {
 			return nil, err
 		}
 	}
@@ -219,11 +218,8 @@ func drawQR(canvas stddraw.Image, area image.Rectangle, content string) error {
 }
 
 // drawText centres the text at the largest size that fits, wrapping at spaces.
-func drawText(canvas stddraw.Image, area image.Rectangle, text string, fontData []byte, ink image.Image) error {
-	if len(fontData) == 0 {
-		fontData = gobold.TTF
-	}
-	f, err := opentype.Parse(fontData)
+func drawText(canvas stddraw.Image, area image.Rectangle, text string, ink image.Image) error {
+	f, err := opentype.Parse(gobold.TTF)
 	if err != nil {
 		return fmt.Errorf("read font: %w", err)
 	}
@@ -292,7 +288,7 @@ func checkGlyphs(f *sfnt.Font, text string) error {
 			continue
 		}
 		if i, err := f.GlyphIndex(&buf, r); err != nil || i == 0 {
-			return fmt.Errorf("the font has no character %q: choose another with --font", r)
+			return fmt.Errorf("the built-in font has no character %q: draw the label as an image instead", r)
 		}
 	}
 	return nil

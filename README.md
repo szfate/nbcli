@@ -73,6 +73,10 @@ nbcli print - --lines < names.txt
 Several inputs, or `--lines` for one label per line of text, print in order as
 one job of up to 100 labels. `--copies` applies to each label.
 
+`--text` and `--qr` are for simple labels, in one built-in font. For any other font or
+layout, draw the label as an image, or let an AI agent do it: `nbcli guide` tells it
+how.
+
 Run `nbcli help` for an overview, and `nbcli help print` for every option of a
 command, with examples.
 
@@ -122,6 +126,9 @@ devices, such as headphones, from the same adapter, or use USB.
 [skills/nbcli](skills/nbcli/SKILL.md) is an [agent skill](https://agentskills.io)
 that teaches coding agents to check the printer, preview labels and print them.
 Agents normally load only its short description until a label is needed.
+
+`nbcli guide` prints the same text without any setup, always for the installed
+version. To use it instead of the skill, tell your agent to run it before printing.
 
 The packages include the skill but do not turn it on. Link it into your skills
 folder once, and it is updated together with `nbcli`. Many agents, such as Codex,

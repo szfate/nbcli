@@ -110,7 +110,6 @@ func TestRenderErrors(t *testing.T) {
 		"missing glyph":  {Text: "漢字"},
 		"too much text":  {Text: strings.Repeat("word ", 2000)},
 		"too much QR":    {QR: strings.Repeat("x", 2000)},
-		"bad font":       {Text: "x", Font: []byte("nope")},
 	} {
 		if _, err := Render(Size{50, 30}, c); err == nil {
 			t.Errorf("%s accepted", name)

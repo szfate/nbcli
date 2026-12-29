@@ -123,7 +123,7 @@ func currentVersion() string {
 }
 
 type options struct {
-	printer, size, text, qr, font, out string
+	printer, size, text, qr, out string
 	density, copies, rotate            int
 	attempts                           int           // to reach the printer; 0 means maxAttempts
 	timeout                            int           // seconds to reach each of several printers; 0 means no limit
@@ -160,6 +160,10 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return fmt.Errorf("unexpected argument %q: see nbcli help %s", inputs[maxInputs], cmd)
 	}
 
+	if cmd == "guide" {
+		_, err := io.WriteString(stdout, guide())
+		return err
+	}
 	if cmd == "version" {
 		_, err := fmt.Fprintln(stdout, "nbcli", currentVersion())
 		return err
@@ -229,7 +233,6 @@ func newFlags(cmd string, o *options) (fs *flag.FlagSet, maxInputs int) {
 		fs.StringVar(&o.text, "text", "", "")
 		fs.BoolVar(&o.lines, "lines", false, "")
 		fs.StringVar(&o.qr, "qr", "", "")
-		fs.StringVar(&o.font, "font", "", "")
 		fs.IntVar(&o.rotate, "rotate", 0, "")
 		fs.BoolVar(&o.dither, "dither", false, "")
 		fs.BoolVar(&o.color, "color", false, "")
@@ -241,7 +244,7 @@ func newFlags(cmd string, o *options) (fs *flag.FlagSet, maxInputs int) {
 		fs.BoolVar(&o.debug, "debug", false, "")
 	}
 	switch cmd {
-	case "scan", "version":
+	case "scan", "guide", "version":
 	case "status":
 		printerFlags()
 	case "labels":
@@ -482,12 +485,6 @@ func runConfig(cfg config.Config, o options, set map[string]bool, stdout io.Writ
 // readContents returns what to draw on each label, in order.
 func readContents(o options, inputs []string, stdin io.Reader) ([]label.Content, error) {
 	base := label.Content{Text: o.text, QR: o.qr, Rotate: o.rotate, Dither: o.dither, Color: o.color || o.red, Red: o.red}
-	if o.font != "" {
-		var err error
-		if base.Font, err = os.ReadFile(o.font); err != nil {
-			return nil, err
-		}
-	}
 	contents := []label.Content{base}
 	if len(inputs) > 0 {
 		contents = nil
