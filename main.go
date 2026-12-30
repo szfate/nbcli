@@ -15,6 +15,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -124,12 +125,12 @@ func currentVersion() string {
 
 type options struct {
 	printer, size, text, qr, out string
-	density, copies, rotate            int
-	attempts                           int           // to reach the printer; 0 means maxAttempts
-	timeout                            int           // seconds to reach each of several printers; 0 means no limit
-	limit                              time.Duration // to reach this printer; 0 means none
-	dither, debug, lines               bool
-	color, red                         bool
+	density, copies, rotate      int
+	attempts                     int           // to reach the printer; 0 means maxAttempts
+	timeout                      int           // seconds to reach each of several printers; 0 means no limit
+	limit                        time.Duration // to reach this printer; 0 means none
+	dither, debug, lines         bool
+	color, red                   bool
 }
 
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
@@ -210,7 +211,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		if err != nil {
 			return err
 		}
-		return writeJSON(stdout, s)
+		return writeJSON(stdout, describeStatus(s))
 	}
 
 	contents, err := readContents(o, inputs, stdin)
@@ -299,14 +300,135 @@ func runScan(ctx context.Context, stdout io.Writer) error {
 	return writeJSON(stdout, out)
 }
 
+// loadedLabels keeps apart the size of one label, how the labels are arranged, and
+// the sheet that is printed in one go.
 type loadedLabels struct {
-	Printer string `json:"printer"`
-	Size    string `json:"size,omitempty"`
-	DPI     int    `json:"dpi,omitempty"`
-	Width   int    `json:"width_dots,omitempty"`
-	Height  int    `json:"height_dots,omitempty"`
-	Left    *int   `json:"labels_left,omitempty"`
-	Problem string `json:"problem,omitempty"`
+	Printer     string       `json:"printer"`
+	LabelSize   string       `json:"label_size,omitempty"`
+	Arrangement *arrangement `json:"arrangement,omitempty"`
+	Sheet       *sheet       `json:"sheet,omitempty"` // nil if the arrangement is unknown
+	DPI         int          `json:"dpi,omitempty"`
+	LabelsLeft  *int         `json:"labels_left,omitempty"`
+	SheetsLeft  *int         `json:"sheets_left,omitempty"`
+	Problem     string       `json:"problem,omitempty"`
+	Report      *report      `json:"report,omitempty"`
+}
+
+type arrangement struct {
+	Status  label.Certainty `json:"status"`
+	Columns int             `json:"columns,omitempty"`
+	Rows    int             `json:"rows,omitempty"`
+}
+
+type sheet struct {
+	Size   string `json:"size"`
+	Width  int    `json:"width_dots"`
+	Height int    `json:"height_dots"`
+	Labels []cell `json:"labels"`
+}
+
+// cell is where one label is on the sheet.
+type cell struct {
+	X      int `json:"x"`
+	Y      int `json:"y"`
+	Width  int `json:"width_dots"`
+	Height int `json:"height_dots"`
+}
+
+func describeSheet(c label.Sheet, status label.Certainty) (*arrangement, *sheet) {
+	if status == label.Unknown {
+		return &arrangement{Status: status}, nil
+	}
+	w, h := c.Size().Dots()
+	out := &sheet{Size: c.Size().String(), Width: w, Height: h}
+	for _, b := range c.Cells() {
+		out.Labels = append(out.Labels, cell{b.Min.X, b.Min.Y, b.Dx(), b.Dy()})
+	}
+	return &arrangement{status, c.Columns, c.Rows}, out
+}
+
+// loadedSheet tells how the loaded labels are arranged. The error is set if that is
+// unknown. The size must have been read.
+func loadedSheet(loaded *b2pro.Label, tag *b2pro.Roll) (label.Sheet, label.Certainty, error) {
+	barcode := ""
+	if tag != nil {
+		barcode = tag.Barcode
+	}
+	c, status := label.FindSheet(barcode, label.Size{W: loaded.Width, H: loaded.Height})
+	if status == label.Unknown {
+		hint := ""
+		if barcode != "" {
+			hint = `. To have this roll added to nbcli, send the "report" that "nbcli status" shows`
+		}
+		return c, status, fmt.Errorf("the arrangement of the labels is unknown: one label is %s mm, but nbcli does not know this roll (barcode %q), and labels of this size are also sold joined, %d across and %d down. Look at the roll, then add --size %s if they are joined like that, or --size %s if each is separate%s",
+			c.Label, barcode, c.Columns, c.Rows, c.Size(), c.Label, hint)
+	}
+	return c, status, nil
+}
+
+// printerStatus is what the printer reports, and what nbcli knows about the roll.
+type printerStatus struct {
+	b2pro.Status
+	Arrangement *arrangement `json:"arrangement,omitempty"`
+	Sheet       *sheet       `json:"sheet,omitempty"`
+	Warning     string       `json:"warning,omitempty"`
+	Report      *report      `json:"report,omitempty"`
+}
+
+func describeStatus(s b2pro.Status) printerStatus {
+	out := printerStatus{Status: s}
+	if s.Label == nil {
+		out.Report = newReport(s)
+		return out
+	}
+	c, status, err := loadedSheet(s.Label, s.Roll)
+	out.Arrangement, out.Sheet = describeSheet(c, status)
+	if err != nil {
+		out.Warning = err.Error()
+	}
+	if status != label.Known {
+		out.Report = newReport(s)
+	}
+	return out
+}
+
+// report is a message that asks the developer to add the loaded roll.
+type report struct {
+	Message string `json:"message"`
+	GitHub  string `json:"github"` // opens an issue with the message filled in
+}
+
+// newReport leaves out all serial numbers, as the message may be made public. It
+// returns nil for a roll without a barcode, which could not be recognised anyway.
+func newReport(s b2pro.Status) *report {
+	if s.Roll == nil || s.Roll.Barcode == "" {
+		return nil
+	}
+	size, gap := "could not be read", "could not be read"
+	if s.Label != nil {
+		size = label.Size{W: s.Label.Width, H: s.Label.Height}.String() + " mm"
+		gap = fmt.Sprintf("%g mm", s.Label.Gap)
+	}
+	message := fmt.Sprintf(`Please add this label roll to nbcli.
+
+What I see on the roll:
+
+- Labels side by side:
+- Labels below each other, before the gap:
+- Name on the packaging, such as T50*15/2R-460:
+- Barcode on the packaging:
+
+Read from the roll by nbcli:
+
+- Barcode in the chip: %s
+- Size of one label: %s
+- Gap: %s
+- Label type: %d
+- Labels on a new roll: %d
+- nbcli %s, %s with firmware %s
+`, s.Roll.Barcode, size, gap, s.Roll.LabelType, s.Roll.Capacity, currentVersion(), s.Model, s.Firmware)
+	q := url.Values{"title": {"Add label roll " + s.Roll.Barcode}, "body": {message}}
+	return &report{message, "https://github.com/szfate/nbcli/issues/new?" + q.Encode()}
 }
 
 // runLabels reads what is loaded in each of the user's printers. A printer that
@@ -416,19 +538,26 @@ func choosePrinter(ctx context.Context, o options, stderr io.Writer) (string, er
 
 func describe(name string, s b2pro.Status) loadedLabels {
 	l := loadedLabels{Printer: name, DPI: s.DPI}
+	unknown := errors.New("the label size could not be read from the roll")
+	perSheet := 1
 	if s.Label != nil {
-		size := label.Size{W: s.Label.Width, H: s.Label.Height}
-		l.Size = size.String()
-		l.Width, l.Height = size.Dots()
-	} else {
-		l.Problem = "the label size could not be read from the roll"
+		var c label.Sheet
+		var status label.Certainty
+		c, status, unknown = loadedSheet(s.Label, s.Roll)
+		l.LabelSize, perSheet = c.Label.String(), c.Count()
+		l.Arrangement, l.Sheet = describeSheet(c, status)
 	}
-	if s.Roll != nil && s.Roll.Capacity > 0 {
-		left := max(0, s.Roll.Capacity-s.Roll.Used)
-		l.Left = &left
+	// The chip's capacity is in labels, but the printer counts the sheets it used.
+	if s.Roll != nil && s.Roll.Capacity > 0 && (s.Label == nil || unknown == nil) {
+		sheets := max(0, s.Roll.Capacity/perSheet-s.Roll.Used)
+		labels := sheets * perSheet
+		l.LabelsLeft, l.SheetsLeft = &labels, &sheets
 	}
-	if err := s.Ready(); err != nil {
-		l.Problem = err.Error()
+	if unknown != nil {
+		l.Report = newReport(s)
+	}
+	if err := errors.Join(s.Ready(), unknown); err != nil {
+		l.Problem = strings.ReplaceAll(err.Error(), "\n", "; ")
 	}
 	return l
 }
@@ -528,10 +657,10 @@ func readContents(o options, inputs []string, stdin io.Reader) ([]label.Content,
 	return out, nil
 }
 
-func render(size label.Size, contents []label.Content) ([]*b2pro.Bitmap, error) {
+func render(sheet label.Sheet, contents []label.Content) ([]*b2pro.Bitmap, error) {
 	var pages []*b2pro.Bitmap
 	for i, c := range contents {
-		b, err := label.Render(size, c)
+		b, err := label.RenderSheet(sheet, c)
 		if err != nil {
 			if len(contents) > 1 {
 				return nil, fmt.Errorf("label %d: %w", i+1, err)
@@ -543,31 +672,48 @@ func render(size label.Size, contents []label.Content) ([]*b2pro.Bitmap, error) 
 	return pages, nil
 }
 
-// chooseSize picks the label size: the one asked for, else the loaded roll's,
-// else the saved one. The warning, if any, says why that may be wrong.
-func chooseSize(asked, saved string, loaded *b2pro.Label) (size label.Size, warning string, err error) {
-	var roll label.Size
+// chooseSheet picks what to print on: the size asked for, else the loaded roll's,
+// else the saved size. The warning, if any, says why that may be wrong. Only for the
+// loaded roll is it known how labels are arranged: a sheet of a size that was asked
+// for or saved counts as one label.
+func chooseSheet(asked, saved string, loaded *b2pro.Label, tag *b2pro.Roll) (c label.Sheet, warning string, err error) {
+	one := func(s string) (label.Sheet, error) {
+		size, err := label.ParseSize(s)
+		return label.Sheet{Label: size, Columns: 1, Rows: 1}, err
+	}
+	var roll label.Sheet
+	var unknown error // how the labels are arranged
 	known := false
 	if loaded != nil {
-		roll = label.Size{W: loaded.Width, H: loaded.Height}
-		known = roll.Validate() == nil
+		roll, _, unknown = loadedSheet(loaded, tag)
+		known = roll.Label.Validate() == nil
 	}
 	switch {
 	case asked != "":
-		if size, err = label.ParseSize(asked); err != nil {
-			return size, "", err
+		if c, err = one(asked); err != nil {
+			return c, "", err
 		}
-		if known && !size.Matches(roll) {
-			warning = fmt.Sprintf("the size given is %s mm, but the loaded labels are %s mm", size, roll)
+		size := c.Size()
+		switch {
+		case !known || size.Matches(roll.Size()):
+		case size.Matches(roll.Label) && unknown != nil: // They have looked at the roll.
+		case size.Matches(roll.Label):
+			warning = fmt.Sprintf("the size given is one label, but %d are joined on this roll and print together: leave out --size to use the whole sheet, %s mm", roll.Count(), roll.Size())
+		case unknown != nil:
+			warning = fmt.Sprintf("the size given is %s mm, but the loaded labels are %s mm, or %s mm if they are joined", size, roll.Label, roll.Size())
+		case roll.Count() > 1:
+			warning = fmt.Sprintf("the size given is %s mm, but the sheet of the loaded roll is %s mm", size, roll.Size())
+		default:
+			warning = fmt.Sprintf("the size given is %s mm, but the loaded labels are %s mm", size, roll.Size())
 		}
-		return size, warning, nil
+		return c, warning, nil
 	case known:
-		return roll, "", nil
+		return roll, "", unknown
 	case saved != "":
-		size, err = label.ParseSize(saved)
-		return size, "the label size could not be read from the roll, so the saved size was used", err
+		c, err = one(saved)
+		return c, "the label size could not be read from the roll, so the saved size was used", err
 	}
-	return size, "", errors.New("the label size is unknown: add --size 50x30, or save it with nbcli config --size 50x30")
+	return c, "", errors.New("the label size is unknown: add --size 50x30, or save it with nbcli config --size 50x30")
 }
 
 // isImage tells images from text. Text can start like an image, as "BMW" does like
@@ -624,20 +770,24 @@ func runPreview(ctx context.Context, contents []label.Content, o options, saved 
 		return err
 	}
 	var loaded *b2pro.Label
+	var roll *b2pro.Roll
 	if o.size == "" {
 		err := withPrinter(ctx, o, stderr, func(p *b2pro.Printer) (err error) {
-			loaded, err = p.Label(ctx)
+			if loaded, err = p.Label(ctx); err != nil {
+				return err
+			}
+			roll, err = p.Roll(ctx)
 			return err
 		})
 		if err != nil && (saved == "" || ctx.Err() != nil) {
 			return fmt.Errorf("read the label size (or add --size): %w", err)
 		}
 	}
-	size, warning, err := chooseSize(o.size, saved, loaded)
+	on, warning, err := chooseSheet(o.size, saved, loaded, roll)
 	if err != nil {
 		return err
 	}
-	pages, err := render(size, contents)
+	pages, err := render(on, contents)
 	if err != nil {
 		return err
 	}
@@ -658,10 +808,10 @@ func runPreview(ctx context.Context, contents []label.Content, o options, saved 
 		files = append(files, previewFile{name, b.W, b.H, b.Empty()})
 	}
 	return writeJSON(stdout, struct {
-		Size    string        `json:"size"`
+		Size    string        `json:"sheet_size"`
 		Warning string        `json:"warning,omitempty"`
-		Labels  []previewFile `json:"labels"`
-	}{size.String(), warning, files})
+		Images  []previewFile `json:"images"`
+	}{on.Size().String(), warning, files})
 }
 
 func runPrint(ctx context.Context, contents []label.Content, o options, saved string, stdout, stderr io.Writer) error {
@@ -670,16 +820,21 @@ func runPrint(ctx context.Context, contents []label.Content, o options, saved st
 	}
 	out := struct {
 		b2pro.Result
-		Size    string `json:"size"`
+		Labels  int    `json:"labels_printed,omitempty"`
+		Size    string `json:"sheet_size"`
 		Warning string `json:"warning,omitempty"`
 	}{}
-	prepare := func(loaded *b2pro.Label) (b2pro.Job, error) {
-		size, warning, err := chooseSize(o.size, saved, loaded)
+	perSheet := 0 // labels; 0 is unknown
+	prepare := func(loaded *b2pro.Label, roll *b2pro.Roll) (b2pro.Job, error) {
+		on, warning, err := chooseSheet(o.size, saved, loaded, roll)
 		if err != nil {
 			return b2pro.Job{}, err
 		}
-		out.Size, out.Warning = size.String(), warning
-		pages, err := render(size, contents)
+		out.Size, out.Warning = on.Size().String(), warning
+		if o.size == "" && warning == "" { // read from the roll
+			perSheet = on.Count()
+		}
+		pages, err := render(on, contents)
 		if err != nil {
 			return b2pro.Job{}, err
 		}
@@ -687,7 +842,7 @@ func runPrint(ctx context.Context, contents []label.Content, o options, saved st
 		return job, job.Validate()
 	}
 	if o.size != "" { // Report mistakes without needing the printer.
-		if _, err := prepare(nil); err != nil {
+		if _, err := prepare(nil, nil); err != nil {
 			return err
 		}
 	}
@@ -699,7 +854,11 @@ func runPrint(ctx context.Context, contents []label.Content, o options, saved st
 		if err != nil {
 			return fmt.Errorf("read the label size: %w", err)
 		}
-		job, err := prepare(loaded)
+		roll, err := p.Roll(ctx)
+		if err != nil {
+			return fmt.Errorf("read the label roll: %w", err)
+		}
+		job, err := prepare(loaded, roll)
 		if err != nil {
 			return inputError{err}
 		}
@@ -709,6 +868,7 @@ func runPrint(ctx context.Context, contents []label.Content, o options, saved st
 	if err != nil {
 		return err
 	}
+	out.Labels = perSheet * out.Printed
 	return writeJSON(stdout, out)
 }
 
@@ -827,5 +987,6 @@ func retryable(err error) bool {
 func writeJSON(w io.Writer, v any) error {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
+	enc.SetEscapeHTML(false) // keep links as they are
 	return enc.Encode(v)
 }

@@ -200,7 +200,7 @@ type Status struct {
 }
 
 // Label is the size of the loaded labels in millimetres, width across the print
-// head.
+// head. If labels are joined, it is the size of one of them.
 type Label struct {
 	Width  float64 `json:"width_mm"`
 	Height float64 `json:"height_mm"`
@@ -273,7 +273,7 @@ func (p *Printer) Status(ctx context.Context) (Status, error) {
 		s.DPI = parseDPI(b)
 	}
 	s.Label, _ = p.Label(ctx)
-	s.Roll = p.roll(ctx)
+	s.Roll, _ = p.Roll(ctx)
 	if !p.t.Connected() {
 		return s, ErrLinkLost
 	}
@@ -328,13 +328,16 @@ func version(b []byte) string {
 	return fmt.Sprintf("%d.%02d", b[0], b[1])
 }
 
-// roll reads the roll's tag. It returns nil if there is none or it cannot be read.
-func (p *Printer) roll(ctx context.Context) *Roll {
+// Roll reads the roll's tag. It returns nil if there is none or it cannot be read.
+func (p *Printer) Roll(ctx context.Context) (*Roll, error) {
 	b, err := p.request(ctx, cmdRfidInfo, []byte{1}, respRfidInfo, replyTimeout)
 	if err != nil {
-		return nil
+		if ctx.Err() != nil || !p.t.Connected() {
+			return nil, err
+		}
+		return nil, nil
 	}
-	return parseRoll(b)
+	return parseRoll(b), nil
 }
 
 // parseRoll returns nil when there is no tag or the layout is unknown.

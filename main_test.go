@@ -10,8 +10,10 @@ import (
 	"image"
 	"image/png"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +21,7 @@ import (
 	"golang.org/x/image/bmp"
 
 	"github.com/szfate/nbcli/internal/b2pro"
+	"github.com/szfate/nbcli/internal/label"
 	"github.com/szfate/nbcli/internal/simprinter"
 )
 
@@ -347,7 +350,10 @@ func TestLabelSizeChoice(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: %v", name, err)
 			}
-			var got struct{ Size, Warning string }
+			var got struct {
+				Size    string `json:"sheet_size"`
+				Warning string
+			}
 			if err := json.Unmarshal([]byte(out), &got); err != nil {
 				t.Fatal(err)
 			}
@@ -365,11 +371,225 @@ func TestLabelSizeChoice(t *testing.T) {
 	}
 }
 
+// tag is the content of a roll's chip.
+func tag(barcode string, used, capacity int) []byte {
+	b := append(make([]byte, 8), byte(len(barcode)))
+	b = append(append(b, barcode...), 1, 'S')
+	b = binary.BigEndian.AppendUint16(b, uint16(capacity*6/5))
+	b = binary.BigEndian.AppendUint16(b, uint16(used))
+	return binary.BigEndian.AppendUint16(append(b, 1), uint16(capacity))
+}
+
+func TestJoinedLabels(t *testing.T) {
+	sim := &simprinter.Printer{Paper: paper(50, 15), Roll: tag("6971501227910", 3, 460)}
+	setup(t, sim)
+	if _, err := cli("", "config", "--printer", "B2 Pro-TEST"); err != nil {
+		t.Fatal(err)
+	}
+	out, err := cli("", "labels")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []loadedLabels
+	if err := json.Unmarshal([]byte(out), &got); err != nil || len(got) != 1 {
+		t.Fatalf("%v: %s", err, out)
+	}
+	labels, sheets := 454, 227
+	arranged := arrangement{label.Known, 1, 2}
+	want := loadedLabels{Printer: "B2 Pro-TEST", LabelSize: "50x15", DPI: 300, LabelsLeft: &labels, SheetsLeft: &sheets,
+		Arrangement: &arranged,
+		Sheet:       &sheet{"50x30", 576, 354, []cell{{0, 0, 576, 177}, {0, 177, 576, 177}}}}
+	if !reflect.DeepEqual(got[0], want) {
+		t.Errorf("got %s", out)
+	}
+	var status printerStatus
+	if out, err = cli("", "status"); err != nil || json.Unmarshal([]byte(out), &status) != nil {
+		t.Fatalf("status: %v %s", err, out)
+	}
+	if status.Label.Height != 15 || !reflect.DeepEqual(status.Arrangement, want.Arrangement) || !reflect.DeepEqual(status.Sheet, want.Sheet) || status.Warning != "" {
+		t.Errorf("status: %s", out)
+	}
+
+	dir := t.TempDir()
+	draw := func(name string, h int) string {
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, image.NewGray(image.Rect(0, 0, 576, h))); err != nil {
+			t.Fatal(err)
+		}
+		file := filepath.Join(dir, name)
+		if err := os.WriteFile(file, buf.Bytes(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return file
+	}
+	whole, small, preview := draw("whole.png", 354), draw("small.png", 177), filepath.Join(dir, "p.png")
+	for _, c := range []struct {
+		args          []string
+		size, warning string
+	}{
+		{[]string{whole}, "50x30", ""},
+		{[]string{whole, "--size", "50x30"}, "50x30", ""},
+		{[]string{"--text", "x"}, "50x30", ""},
+		{[]string{small, "--size", "50x15"}, "50x15", "2 are joined on this roll"},
+	} {
+		for _, cmd := range [][]string{{"preview", "-o", preview}, {"print"}} {
+			out, err := cli("", append(cmd, c.args...)...)
+			var got struct {
+				Size    string `json:"sheet_size"`
+				Warning string
+			}
+			if err != nil || json.Unmarshal([]byte(out), &got) != nil {
+				t.Fatalf("%v %v: %v %s", cmd, c.args, err, out)
+			}
+			if got.Size != c.size || (cmd[0] == "print" && ((got.Warning == "") != (c.warning == "") || !strings.Contains(got.Warning, c.warning))) {
+				t.Errorf("%v %v: %s", cmd, c.args, out)
+			}
+		}
+	}
+	printed := len(sim.Labels)
+	if printed != 4 || sim.Labels[0].H != 354 || len(sim.Problems) > 0 {
+		t.Fatalf("%d labels, problems %v", printed, sim.Problems)
+	}
+	for _, cmd := range [][]string{{"preview", "-o", preview}, {"print"}} {
+		if _, err := cli("", append(cmd, small)...); err == nil || !strings.Contains(err.Error(), "576x354") {
+			t.Errorf("%v of an image for one label: err = %v", cmd, err)
+		}
+	}
+	if len(sim.Labels) != printed {
+		t.Error("an image for one label was printed on two")
+	}
+}
+
+func TestSheetsAndLabelsAreCountedApart(t *testing.T) {
+	joined := &simprinter.Printer{Paper: paper(15, 8), Roll: tag("022625159", 0, 1650)}
+	for name, c := range map[string]struct {
+		sim            *simprinter.Printer
+		size, saved    string
+		sheets, labels int
+	}{
+		"joined":          {joined, "", "", 2, 12},
+		"size given":      {joined, "30x24", "", 2, 0},
+		"ordinary labels": {&simprinter.Printer{Paper: paper(30, 20)}, "", "", 2, 2},
+		"saved size":      {&simprinter.Printer{}, "", "30x24", 2, 0},
+	} {
+		setup(t, c.sim)
+		config, print := []string{"config", "--printer", "B2 Pro-TEST"}, []string{"print", "--text", "x", "--copies", "2"}
+		if c.saved != "" {
+			config = append(config, "--size", c.saved)
+		}
+		if c.size != "" {
+			print = append(print, "--size", c.size)
+		}
+		if _, err := cli("", config...); err != nil {
+			t.Fatal(err)
+		}
+		out, err := cli("", print...)
+		var got struct {
+			Sheets int  `json:"sheets_printed"`
+			Labels *int `json:"labels_printed"`
+		}
+		if err != nil || json.Unmarshal([]byte(out), &got) != nil {
+			t.Fatalf("%s: %v %s", name, err, out)
+		}
+		if got.Sheets != c.sheets || (got.Labels == nil) != (c.labels == 0) || (got.Labels != nil && *got.Labels != c.labels) {
+			t.Errorf("%s: %s", name, out)
+		}
+	}
+	out, err := cli("", "preview", "--text", "x", "--size", "30x20", "-o", filepath.Join(t.TempDir(), "p.png"))
+	var got struct{ Images []previewFile }
+	if err != nil || json.Unmarshal([]byte(out), &got) != nil || len(got.Images) != 1 || got.Images[0].Width != 354 {
+		t.Errorf("preview: %v %s", err, out)
+	}
+}
+
+func TestUnknownRollThatMayBeJoined(t *testing.T) {
+	for name, roll := range map[string][]byte{"unknown barcode": tag("1234", 3, 460), "no barcode": nil} {
+		sim := &simprinter.Printer{Paper: paper(50, 15), Roll: roll}
+		setup(t, sim)
+		if _, err := cli("", "config", "--printer", "B2 Pro-TEST", "--size", "40x30"); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{{"print", "--text", "x"}, {"preview", "--text", "x", "-o", filepath.Join(t.TempDir(), "p.png")}} {
+			if _, err := cli("", args...); err == nil || !strings.Contains(err.Error(), "--size 50x30") || !strings.Contains(err.Error(), "--size 50x15") {
+				t.Errorf("%s: %s: err = %v", name, args[0], err)
+			}
+		}
+		if len(sim.Labels) != 0 {
+			t.Errorf("%s: printed anyway", name)
+		}
+		out, err := cli("", "labels")
+		var got []loadedLabels
+		if err != nil || json.Unmarshal([]byte(out), &got) != nil || got[0].LabelSize != "50x15" || *got[0].Arrangement != (arrangement{Status: label.Unknown}) || got[0].Sheet != nil || got[0].LabelsLeft != nil || got[0].SheetsLeft != nil || !strings.Contains(got[0].Problem, "--size 50x30") {
+			t.Errorf("%s: %v %s", name, err, out)
+		}
+		if out, err := cli("", "status"); err != nil || strings.Contains(out, "sheet") || !strings.Contains(out, `"warning"`) {
+			t.Errorf("%s: status: %v %s", name, err, out)
+		}
+		for size, warning := range map[string]string{"50x30": "", "50x15": "", "40x30": "50x30 mm if they are joined"} {
+			out, err := cli("", "print", "--text", "x", "--size", size)
+			var got struct {
+				Size    string `json:"sheet_size"`
+				Warning string
+			}
+			if err != nil || json.Unmarshal([]byte(out), &got) != nil || got.Size != size || (got.Warning == "") != (warning == "") || !strings.Contains(got.Warning, warning) {
+				t.Errorf("%s: %s: %v %s", name, size, err, out)
+			}
+		}
+	}
+}
+
+func TestReport(t *testing.T) {
+	size := &b2pro.Label{Width: 50, Height: 15, Gap: 6}
+	other := &b2pro.Label{Width: 40, Height: 30, Gap: 6}
+	roll := func(barcode string) *b2pro.Roll {
+		return &b2pro.Roll{Barcode: barcode, Serial: "ROLLSERIAL", LabelType: 1, Capacity: 460}
+	}
+	for name, c := range map[string]struct {
+		label            *b2pro.Label
+		roll             *b2pro.Roll
+		inLabels, inStat bool
+	}{
+		"known":        {size, roll("6971501227910"), false, false},
+		"assumed":      {other, roll("12&34"), false, true},
+		"unknown":      {size, roll("12&34"), true, true},
+		"no size":      {nil, roll("12&34"), true, true},
+		"no barcode":   {size, nil, false, false},
+		"no chip data": {nil, nil, false, false},
+	} {
+		s := b2pro.Status{Model: "B2 Pro", Serial: "PRINTERSERIAL", Firmware: "2.13", LidClosed: true, PaperLoaded: true, Label: c.label, Roll: c.roll}
+		inLabels, inStat := describe("p", s).Report, describeStatus(s).Report
+		if (inLabels != nil) != c.inLabels || (inStat != nil) != c.inStat {
+			t.Errorf("%s: labels has %v, status has %v", name, inLabels, inStat)
+		}
+		if inStat == nil {
+			continue
+		}
+		u, err := url.Parse(inStat.GitHub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := inStat.Message
+		if u.Query().Get("body") != body {
+			t.Errorf("%s: the link has another message: %s", name, u)
+		}
+		if u.Host != "github.com" || u.Path != "/szfate/nbcli/issues/new" || !strings.Contains(u.Query().Get("title"), "12&34") || !strings.Contains(body, "chip: 12&34\n") || !strings.Contains(body, "roll: 460\n") {
+			t.Errorf("%s: %s", name, u)
+		}
+		if strings.Contains(body, "SERIAL") {
+			t.Errorf("%s: the report has a serial number: %s", name, body)
+		}
+	}
+	var out bytes.Buffer
+	if err := writeJSON(&out, "a&b"); err != nil || out.String() != "\"a&b\"\n" {
+		t.Errorf("links are changed in the output: %s", out.String())
+	}
+}
+
 func TestLinesPrintInOneJob(t *testing.T) {
 	sim := &simprinter.Printer{Paper: paper(30, 20)}
 	setup(t, sim)
 	out, err := cli("One\r\n\r\n  Two\nThree", "print", "-", "--lines", "--printer", "B2 Pro-TEST")
-	if err != nil || !strings.Contains(out, `"printed": 3`) {
+	if err != nil || !strings.Contains(out, `"sheets_printed": 3`) {
 		t.Fatalf("%s (%v)", out, err)
 	}
 	if len(sim.Labels) != 3 || bytes.Count(sim.Commands, []byte{0x01}) != 1 || len(sim.Problems) > 0 {
@@ -457,11 +677,11 @@ func TestLabelsListsEachPrinterOnce(t *testing.T) {
 		t.Fatalf("got %s", out)
 	}
 	for i, w := range want {
-		if g := got[i]; g.Printer != w.printer || g.Size != w.size || (g.Problem == "") != (w.problem == "") || !strings.Contains(g.Problem, w.problem) {
+		if g := got[i]; g.Printer != w.printer || g.LabelSize != w.size || (g.Problem == "") != (w.problem == "") || !strings.Contains(g.Problem, w.problem) {
 			t.Errorf("got %+v, want %+v", g, w)
 		}
 	}
-	if g := got[0]; g.DPI != 300 || g.Width != 354 || g.Height != 236 {
+	if g := got[0]; g.DPI != 300 || !reflect.DeepEqual(g.Sheet, &sheet{"30x20", 354, 236, []cell{{0, 0, 354, 236}}}) || *g.Arrangement != (arrangement{label.Assumed, 1, 1}) {
 		t.Errorf("image size: %+v", g)
 	}
 	if dials["off"] != 2 || dials["large"] != 1 {
@@ -559,7 +779,7 @@ func TestTimeoutPerPrinter(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &got); err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 2 || got[0].Problem != "no answer within 1s" || got[1].Size != "30x20" {
+	if len(got) != 2 || got[0].Problem != "no answer within 1s" || got[1].LabelSize != "30x20" {
 		t.Errorf("got %s", out)
 	}
 	if _, err := cli("", "print", "--text", "x"); err != nil {
@@ -592,12 +812,12 @@ func TestLabelsLeft(t *testing.T) {
 	loaded := &b2pro.Label{Width: 30, Height: 20}
 	for used, want := range map[int]int{93: 227, 330: 0} {
 		s := b2pro.Status{LidClosed: true, PaperLoaded: true, Label: loaded, Roll: &b2pro.Roll{Used: used, Capacity: 320}}
-		if l := describe("p", s); l.Left == nil || *l.Left != want || l.Problem != "" {
+		if l := describe("p", s); l.LabelsLeft == nil || *l.LabelsLeft != want || l.Problem != "" {
 			t.Errorf("%d used: %+v", used, l)
 		}
 	}
-	if l := describe("p", b2pro.Status{Label: loaded, Roll: &b2pro.Roll{}}); l.Left != nil {
-		t.Errorf("unknown capacity: %d left", *l.Left)
+	if l := describe("p", b2pro.Status{Label: loaded, Roll: &b2pro.Roll{}}); l.LabelsLeft != nil {
+		t.Errorf("unknown capacity: %d left", *l.LabelsLeft)
 	}
 }
 

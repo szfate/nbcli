@@ -57,7 +57,7 @@ func CheckSettings(pages, copies, density int) error {
 	case copies < 1 || copies > MaxLabels:
 		return fmt.Errorf("copies must be between 1 and %d", MaxLabels)
 	case pages > MaxLabels/copies:
-		return fmt.Errorf("that is %d labels, but one job can print at most %d", pages*copies, MaxLabels)
+		return fmt.Errorf("that is %d sheets, but one job can print at most %d", pages*copies, MaxLabels)
 	case density < MinDensity || density > MaxDensity:
 		return fmt.Errorf("density must be between %d and %d", MinDensity, MaxDensity)
 	}
@@ -101,7 +101,7 @@ func (j Job) total() int { return len(j.Pages) * j.Copies }
 
 // Result describes a finished job.
 type Result struct {
-	Printed int `json:"printed"`
+	Printed int `json:"sheets_printed"`
 	Rows    int `json:"rows"`
 	// RowsReceived is the printer's own count, or 0 if it reported none.
 	RowsReceived int `json:"rows_received,omitempty"`
@@ -110,13 +110,13 @@ type Result struct {
 // StartedError wraps a failure that happened after image data was sent, when
 // labels may already have come out. Retrying could print duplicates.
 type StartedError struct {
-	Printed int // labels the printer had confirmed, in job order
+	Printed int // sheets the printer had confirmed, in job order
 	Total   int // labels in the job
 	Err     error
 }
 
 func (e *StartedError) Error() string {
-	return fmt.Sprintf("printing was interrupted: %v (%d of %d labels confirmed printed, in order; check the printer before retrying)", e.Err, e.Printed, e.Total)
+	return fmt.Sprintf("printing was interrupted: %v (%d of %d sheets confirmed printed, in order; check the printer before retrying)", e.Err, e.Printed, e.Total)
 }
 
 func (e *StartedError) Unwrap() error { return e.Err }
@@ -157,7 +157,7 @@ func (p *Printer) Print(ctx context.Context, j Job) (Result, error) {
 // labelType tells the printer how to find the start of each label. The roll's tag
 // says which type it is, such as 5 for transparent labels.
 func (p *Printer) labelType(ctx context.Context) byte {
-	if r := p.roll(ctx); r != nil && r.LabelType != 0 {
+	if r, _ := p.Roll(ctx); r != nil && r.LabelType != 0 {
 		return byte(r.LabelType)
 	}
 	return labelWithGaps

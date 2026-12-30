@@ -58,16 +58,17 @@ const printerOptions = `  --printer NAME   the printer to use: a name or address
 
 const labelOptions = `INPUT is a PNG, JPEG, GIF, BMP or WebP file, or "-" to read an image or text from
 stdin.
-Each input becomes one label. Instead of inputs, use --text, --qr or both.
+Each input becomes one sheet, which is one label on most rolls: see "Label size".
+Instead of inputs, use --text, --qr or both.
 
 Content, for simple labels. For any other font or layout, draw an image:
   --text TEXT      text, made as large as fits; line breaks are kept
-  --lines          make each line of the text its own label; empty lines are
-                   skipped, and any --qr is repeated on every label
+  --lines          make each line of the text its own sheet; empty lines are
+                   skipped, and any --qr is repeated on every sheet
   --qr TEXT        QR code, placed beside or above any text
 
 Images:
-  Images are scaled to fit the label. One that already has the label's exact size
+  Images are scaled to fit the sheet. One that already has the sheet's exact size
   in dots is printed unchanged, which is the sharpest. The printer has 300 dots
   per inch and is 576 dots (48.8 mm) wide.
   --rotate DEG     turn the image clockwise by 90, 180 or 270 degrees
@@ -95,8 +96,17 @@ Good to know when drawing an image:
   - A QR code needs at least 3 dots per square, and a white border 4 squares wide.
 
 Label size:
-  --size WxH       size in mm, with the width across the print head; default: read
-                   from the loaded roll, or else the saved size
+  --size WxH       size of the sheet in mm, with the width across the print head;
+                   default: read from the loaded roll, or else the saved size
+
+The sheet is what prints in one go: one label, or several that are joined on the
+roll. If there are several:
+  - Draw all of its labels in one image. "nbcli labels" gives the size of the
+    sheet and where each label is on it.
+  - Text and QR codes are repeated on each label. With --size they are drawn once,
+    as nbcli then takes the sheet to be a single label.
+  - Labels may be meant to be read upright or turned by 90 degrees. The chip does
+    not say which. Text is drawn across the print head: to turn it, draw an image.
 
 `
 
@@ -136,12 +146,36 @@ Options:
 
 Output, for each printer:
   printer       the name to pass to --printer
-  size          label size in mm, with the width across the print head
+  label_size    size of one label in mm, with the width across the print head
+  arrangement   how labels are joined on the roll:
+    status        known: nbcli knows this roll by its barcode
+                  assumed: it does not, but knows of no joined labels of this
+                  size, so it takes them to be separate
+                  unknown: it does not, and this size is also sold joined, so
+                  there are no columns, rows or sheet
+    columns       labels side by side
+    rows          labels below each other
+  sheet         what prints in one go, with all the labels that are joined:
+    size          size in mm, with the width across the print head
+    width_dots    image width that prints without scaling, limited to the print
+                  head
+    height_dots   image height that prints without scaling
+    labels        where each label is on the sheet, row by row: x and y of its
+                  top left corner, width_dots and height_dots
   dpi           print resolution in dots per inch, as the printer reports it
-  width_dots    image width that prints without scaling, limited to the print head
-  height_dots   image height that prints without scaling
-  labels_left   the printer's estimate for the loaded roll
-  problem       why it cannot print or be read, if so
+  labels_left   the printer's estimate for the loaded roll, in single labels
+  sheets_left   the same in sheets, which is what --copies counts
+  problem       why it cannot print or be read, if so. If the arrangement is
+                unknown, it says which --size to give
+  report        only if the size or the arrangement is unknown: a message that
+                asks the developer to add the roll. nbcli does not send it. It has
+                the barcode and data of this kind of roll, but no serial numbers:
+    message       the text, to send in any way after filling in the first lines
+    github        a link that opens it as a GitHub issue, which is public and
+                  needs an account
+
+Which way up a label is read is not known. A 12x22 label may be meant for upright
+text, or for text turned by 90 degrees: let what is on it decide.
 
 Label sizes in stock, to choose from when another roll can be loaded. Each size in
 mm is followed by its dots:
@@ -151,17 +185,8 @@ mm is followed by its dots:
   40x30   472x354       40x40   472x472       40x60   472x709
   40x100  472x1181      50x30   576x354       50x40   576x472
 
-Several small labels side by side (L) or in rows (R), given as the size of one:
-
-  6x12 4L     10x20 4L    12x22 4L    15x8 2L3R
-  22x6 2R     30x10 2R    50x10 2R    50x15 2R
-
-On these rolls, "nbcli labels" shows the size of one small label. To print the
-whole group, draw it as one image and give its full size with --size. The warning
-about the size is then expected. Each group counts as one in labels_left, which
-makes that number too high.
-
-The labels in a group touch, with no gap between them, so the whole group is:
+Labels joined side by side (L) or in rows (R), with no gap between them. The size
+of one label, then of the sheet:
 
   6x12 4L      24x12   283x142
   10x20 4L     40x20   472x236
@@ -207,7 +232,7 @@ Output:
   battery_percent   battery charge
   lid_closed        whether the lid is closed
   paper_loaded      whether labels are loaded
-  label             the loaded labels, in mm:
+  label             one label, in mm, as given by the chip:
     width_mm          width across the print head
     height_mm         height
     gap_mm            gap between labels
@@ -216,13 +241,19 @@ Output:
     serial            serial number of the roll
     label_type        kind of labels: 1 is with gaps, 2 black marks, 3 continuous,
                       4 perforated, 5 transparent
-    used              labels printed from the roll, as counted by the printer
-    capacity          labels on a new roll
+    used              labels printed from the roll, as counted by the printer; it
+                      counts sheets, so joined labels count as one
+    capacity          labels on a new roll, counting each one
     limit             a second total on the chip, seen to be 20% above capacity,
                       probably to allow for misprints; nbcli does not use it
+  arrangement       how the labels are joined: see "nbcli help labels"
+  sheet             what prints in one go: see "nbcli help labels"
+  warning           set if the arrangement is unknown
+  report            a message to have the roll added, if its arrangement is
+                    unknown or only assumed: see "nbcli help labels"
 
-label and roll are missing if the roll has no chip that the printer can read. For
-the labels left, take used from capacity, or run "nbcli labels".
+label, roll, arrangement and sheet are missing if the roll has no chip that the
+printer can read. For the labels left, run "nbcli labels".
 
 Examples:
   nbcli status
@@ -261,16 +292,16 @@ Usage:
   nbcli preview [INPUT...] -o FILE.png [OPTIONS]
 
 ` + labelOptions + `Options:
-  -o FILE.png      where to save the image (required); several labels are saved as
+  -o FILE.png      where to save the image (required); several sheets are saved as
                    FILE-1.png, FILE-2.png and so on
 ` + printerOptions + `
 The printer is only contacted to read the label size, so not if --size is given.
 
 Output:
-  size      label size used, in mm
-  warning   set if the size may be wrong
-  labels    for each label: file, width_dots, height_dots, and blank, which is
-            true if nothing would be printed on it
+  sheet_size    size used for each image, in mm
+  warning       set if the size may be wrong
+  images        for each sheet: file, width_dots, height_dots, and blank, which is
+                true if nothing would be printed on it
 
 Examples:
   nbcli preview --text "Shelf 4" -o preview.png
@@ -283,20 +314,23 @@ Usage:
   nbcli print [INPUT...] [OPTIONS]
 
 ` + labelOptions + `Options:
-  --copies N       copies of each label, printed together; default 1
+  --copies N       copies of each sheet, printed together; default 1. To get 10
+                   labels from sheets of 6, print 2 copies: 2 labels are spare
   --density 1-5    darkness; default: the saved density, or else 3
 ` + printerOptions + `
-All labels are printed in order as one job, of at most 100 labels.
+All sheets are printed in order as one job, of at most 100 sheets.
 
 Output:
-  printed         labels the printer confirmed
+  sheets_printed  sheets the printer confirmed
+  labels_printed  labels on those sheets; left out if the size is not read from
+                  the roll, as nbcli then does not know how many are on a sheet
   rows            rows of dots sent
   rows_received   rows of dots the printer says it received
-  size            label size used, in mm
+  sheet_size      size used for each sheet, in mm
   warning         set if the size may be wrong
 
 If the connection fails before any label data is sent, it is tried again. After
-that nothing is sent twice: the error says how many labels were confirmed. Check
+that nothing is sent twice: the error says how many sheets were confirmed. Check
 the printer before you print again, or you may get duplicates.
 
 The last label on a roll can end with the error "no paper" and not be confirmed,

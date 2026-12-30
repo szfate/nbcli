@@ -34,6 +34,35 @@ func TestStockSizesInDots(t *testing.T) {
 	}
 }
 
+func TestHelpListsJoinedLabels(t *testing.T) {
+	rows := regexp.MustCompile(`(?m)^  (\d+x\d+) ((?:\dL)?(?:\dR)?) +(\d+x\d+) `).FindAllStringSubmatch(commandHelp["labels"], -1)
+	joined := 0
+	for _, row := range rows {
+		if row[2] == "" {
+			continue // ordinary labels
+		}
+		joined++
+		small, err := label.ParseSize(row[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, status := label.FindSheet("unknown", small)
+		layout := ""
+		if c.Columns > 1 {
+			layout += fmt.Sprintf("%dL", c.Columns)
+		}
+		if c.Rows > 1 {
+			layout += fmt.Sprintf("%dR", c.Rows)
+		}
+		if status != label.Unknown || c.Label != small || layout != row[2] || c.Size().String() != row[3] {
+			t.Errorf("help says %q, but the sheet is %+v (%s)", row[0], c, status)
+		}
+	}
+	if joined != 8 {
+		t.Errorf("%d kinds of joined labels in the help", joined)
+	}
+}
+
 func TestHelpCoversEveryOption(t *testing.T) {
 	documented := regexp.MustCompile(`(?m)^  --?([a-z]+) `)
 	for cmd, text := range commandHelp {
@@ -106,8 +135,8 @@ func TestHelpFitsTerminal(t *testing.T) {
 func TestHelpCoversEveryField(t *testing.T) {
 	for cmd, values := range map[string][]any{
 		"scan":    {usb.Port{}, classic.Device{}, ble.Device{}},
-		"labels":  {loadedLabels{}},
-		"status":  {b2pro.Status{}, b2pro.Label{}, b2pro.Roll{}},
+		"labels":  {loadedLabels{}, arrangement{}, sheet{}, cell{}, report{}},
+		"status":  {printerStatus{}, b2pro.Label{}, b2pro.Roll{}},
 		"config":  {config.Config{}},
 		"preview": {previewFile{}},
 		"print":   {b2pro.Result{}},

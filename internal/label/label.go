@@ -79,7 +79,13 @@ type Content struct {
 
 // Render draws the content to fill a label.
 func Render(size Size, c Content) (*b2pro.Bitmap, error) {
-	w, h := size.Dots()
+	return RenderSheet(Sheet{size, 1, 1}, c)
+}
+
+// RenderSheet draws the content on a sheet. An image fills all of it. Text and QR
+// codes are repeated on every label, so that none runs across two of them.
+func RenderSheet(on Sheet, c Content) (*b2pro.Bitmap, error) {
+	w, h := on.Size().Dots()
 	var canvas stddraw.Image = image.NewGray(image.Rect(0, 0, w, h))
 	if c.Color {
 		canvas = image.NewRGBA(canvas.Bounds())
@@ -91,41 +97,48 @@ func Render(size Size, c Content) (*b2pro.Bitmap, error) {
 		if text != "" || c.QR != "" {
 			return nil, errors.New("an image cannot be combined with text or a QR code")
 		}
-		return renderImage(canvas, c)
+		return renderImage(canvas, on, c)
 	}
 	if text == "" && c.QR == "" {
 		return nil, errors.New("nothing to print: give an image, text or a QR code")
 	}
 
-	area := canvas.Bounds().Inset(dots(marginMM))
-	if c.QR != "" {
-		box := canvas.Bounds()
-		if text != "" { // Code first, text in the space that is left.
-			if w >= h {
-				box.Max.X = min(h, w*6/10)
-				area.Min.X = box.Max.X
-			} else {
-				box.Max.Y = min(w, h*6/10)
-				area.Min.Y = box.Max.Y
-			}
-		}
-		if err := drawQR(canvas, box, c.QR); err != nil {
-			return nil, err
-		}
-	}
-	if text != "" {
-		ink := image.Black
-		if c.Color && c.Red {
-			ink = image.NewUniform(red)
-		}
-		if err := drawText(canvas, area, text, ink); err != nil {
+	for _, cell := range on.Cells() {
+		if err := drawContent(canvas, cell, text, c); err != nil {
 			return nil, err
 		}
 	}
 	return toBitmap(canvas), nil
 }
 
-func renderImage(canvas stddraw.Image, c Content) (*b2pro.Bitmap, error) {
+// drawContent draws text, a QR code or both on the part of the canvas in box.
+func drawContent(canvas stddraw.Image, box image.Rectangle, text string, c Content) error {
+	area := box.Inset(dots(marginMM))
+	if c.QR != "" {
+		if text != "" { // Code first, text in the space that is left.
+			if w, h := box.Dx(), box.Dy(); w >= h {
+				box.Max.X = box.Min.X + min(h, w*6/10)
+				area.Min.X = box.Max.X
+			} else {
+				box.Max.Y = box.Min.Y + min(w, h*6/10)
+				area.Min.Y = box.Max.Y
+			}
+		}
+		if err := drawQR(canvas, box, c.QR); err != nil {
+			return err
+		}
+	}
+	if text == "" {
+		return nil
+	}
+	ink := image.Black
+	if c.Color && c.Red {
+		ink = image.NewUniform(red)
+	}
+	return drawText(canvas, area, text, ink)
+}
+
+func renderImage(canvas stddraw.Image, on Sheet, c Content) (*b2pro.Bitmap, error) {
 	src, err := rotate(c.Image, c.Rotate)
 	if err != nil {
 		return nil, err
@@ -135,6 +148,10 @@ func renderImage(canvas stddraw.Image, c Content) (*b2pro.Bitmap, error) {
 		return nil, errors.New("the image is empty")
 	}
 	cw, ch := canvas.Bounds().Dx(), canvas.Bounds().Dy()
+	// Such an image was meant for one label, but would be put across several.
+	if w, h := on.Label.Dots(); on.Count() > 1 && abs(sw-w) <= 1 && abs(sh-h) <= 1 {
+		return nil, fmt.Errorf("the image is the size of one label, but the sheet has %d: draw all of them in one image of %dx%d dots", on.Count(), cw, ch)
+	}
 	scale := min(float64(cw)/float64(sw), float64(ch)/float64(sh))
 	dw, dh := max(1, int(math.Round(float64(sw)*scale))), max(1, int(math.Round(float64(sh)*scale)))
 	at := image.Pt((cw-dw)/2, (ch-dh)/2)
@@ -155,6 +172,8 @@ func renderImage(canvas stddraw.Image, c Content) (*b2pro.Bitmap, error) {
 	}
 	return toBitmap(canvas), nil
 }
+
+func abs(v int) int { return max(v, -v) }
 
 var red = color.RGBA{R: 255, A: 255}
 

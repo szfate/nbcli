@@ -70,8 +70,9 @@ echo "Shelf 4" | nbcli print -
 nbcli print - --lines < names.txt
 ```
 
-Several inputs, or `--lines` for one label per line of text, print in order as
-one job of up to 100 labels. `--copies` applies to each label.
+Several inputs, or `--lines` for one sheet per line of text, print in order as
+one job of up to 100 sheets. A sheet is what prints in one go, which is one label on
+most rolls. `--copies` applies to each sheet.
 
 `--text` and `--qr` are for simple labels, in one built-in font. For any other font or
 layout, draw the label as an image, or let an AI agent do it: `nbcli guide` tells it
@@ -84,6 +85,19 @@ The label size is read from the chip in the loaded roll. `--size 50x30` override
 it, with a warning in the result if the two differ. For rolls without a chip,
 save a size with `nbcli config --size 50x30`.
 
+`nbcli labels` keeps two sizes apart: `label_size` is one label, and `sheet` is what
+prints in one go. They differ on rolls with joined labels, such as 50x15 2R: two rows
+of 50x15 labels on a 50x30 sheet. The chip gives only the size of one label, so
+`nbcli` knows the arrangement by the roll's barcode, and says if it is `known`,
+`assumed` or `unknown`. If it is unknown, printing needs `--size` with the size of the
+sheet.
+
+To have a roll added, send the `report` that `nbcli status` shows for it. Its `message`
+already has the roll's data, without serial numbers, and its `github` link opens the
+same text as an issue. `nbcli` itself sends nothing. The rolls are listed in
+[internal/label/rolls.go](internal/label/rolls.go). Which way up a label is read is not
+known for any roll.
+
 With several printers, `nbcli labels` shows which labels each one has loaded, so
 you can pass the right one to `--printer`. It connects to printers that are paired
 with Windows, on USB, saved as the default or named in the command, but not to
@@ -92,7 +106,7 @@ stock.
 
 Images can be PNG, JPEG, GIF, BMP or WebP, and are scaled to fit the label. For the
 sharpest result, draw them at the exact size in dots, which `nbcli labels` shows as
-`width_dots` and `height_dots` for the loaded roll. At 300 dpi, a 30x20 mm label is
+the `width_dots` and `height_dots` of the `sheet`. At 300 dpi, a 30x20 mm label is
 354x236. The print head is 576 dots wide, so a 50x30 mm label is 576x354.
 
 For labels that print in black and red, add `--color`: red parts of an image then
@@ -111,7 +125,7 @@ No margin is added to images, so they can print to the label's edges. Labels wid
 than the print head (48.8 mm) stay white at the sides, about 1.2 mm in total on a
 50 mm label.
 
-If a print fails after it has started, the error says how many labels were
+If a print fails after it has started, the error says how many sheets were
 confirmed. Check the printer before retrying, or you may print duplicates. The last
 label on a roll can end with "no paper" and not be confirmed, even if it printed
 well.
